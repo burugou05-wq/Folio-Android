@@ -60,8 +60,17 @@ fun GoogleSyncSheet(
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var clientIdInput by remember(viewModel.syncConfig) { mutableStateOf(viewModel.syncConfig.clientId) }
-    var clientSecretInput by remember(viewModel.syncConfig) { mutableStateOf(viewModel.syncConfig.clientSecret) }
+    val defaults = remember { viewModel.storage.bundledDefaultSyncConfig() }
+    val isUsingBundledDefaults = defaults.isConfigured &&
+        viewModel.syncConfig.clientId == defaults.clientId &&
+        viewModel.syncConfig.clientSecret == defaults.clientSecret
+
+    var clientIdInput by remember(viewModel.syncConfig) {
+        mutableStateOf(if (isUsingBundledDefaults) "" else viewModel.syncConfig.clientId)
+    }
+    var clientSecretInput by remember(viewModel.syncConfig) {
+        mutableStateOf(if (isUsingBundledDefaults) "" else viewModel.syncConfig.clientSecret)
+    }
     var isOAuthExpanded by remember { mutableStateOf(!viewModel.syncConfig.isConfigured) }
 
     ModalBottomSheet(
@@ -137,15 +146,17 @@ fun GoogleSyncSheet(
                         )
                         Button(
                             onClick = {
-                                viewModel.updateSyncConfig(
-                                    viewModel.syncConfig.copy(
-                                        clientId = clientIdInput,
-                                        clientSecret = clientSecretInput
+                                if (clientIdInput.isNotBlank()) {
+                                    viewModel.updateSyncConfig(
+                                        viewModel.syncConfig.copy(
+                                            clientId = clientIdInput,
+                                            clientSecret = clientSecretInput
+                                        )
                                     )
-                                )
+                                }
                                 viewModel.signInToGoogleDrive(context)
                             },
-                            enabled = !viewModel.isSyncing && clientIdInput.isNotBlank()
+                            enabled = !viewModel.isSyncing && (viewModel.syncConfig.isConfigured || clientIdInput.isNotBlank())
                         ) {
                             Text("Google でサインイン")
                         }
@@ -273,7 +284,11 @@ fun GoogleSyncSheet(
                 AnimatedVisibility(visible = isOAuthExpanded) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            "通常は設定不要です（組み込み済みの公式クライアント設定を使用します）。独自の Google Cloud プロジェクトを使う場合のみ変更してください。",
+                            if (isUsingBundledDefaults) {
+                                "現在、組み込み済みの公式クライアント設定を使用中です（画面上には非表示）。独自の Google Cloud プロジェクトで上書きする場合のみ下に入力してください。"
+                            } else {
+                                "独自の Google Cloud プロジェクトを使用中です。元に戻す場合は下のボタンまたは空欄にして戻してください。"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -281,12 +296,23 @@ fun GoogleSyncSheet(
                             value = clientIdInput,
                             onValueChange = {
                                 clientIdInput = it
-                                viewModel.updateSyncConfig(
-                                    viewModel.syncConfig.copy(clientId = it, clientSecret = clientSecretInput)
-                                )
+                                if (it.isBlank() && clientSecretInput.isBlank() && defaults.isConfigured) {
+                                    viewModel.updateSyncConfig(
+                                        viewModel.syncConfig.copy(
+                                            clientId = defaults.clientId,
+                                            clientSecret = defaults.clientSecret
+                                        )
+                                    )
+                                } else if (it.isNotBlank()) {
+                                    viewModel.updateSyncConfig(
+                                        viewModel.syncConfig.copy(clientId = it, clientSecret = clientSecretInput)
+                                    )
+                                }
                             },
-                            label = { Text("OAuth Client ID") },
-                            placeholder = { Text("xxxx.apps.googleusercontent.com") },
+                            label = { Text("OAuth Client ID（上書き用）") },
+                            placeholder = {
+                                Text(if (defaults.isConfigured) "組み込み済み（変更時のみ入力）" else "xxxx.apps.googleusercontent.com")
+                            },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -294,23 +320,32 @@ fun GoogleSyncSheet(
                             value = clientSecretInput,
                             onValueChange = {
                                 clientSecretInput = it
-                                viewModel.updateSyncConfig(
-                                    viewModel.syncConfig.copy(clientId = clientIdInput, clientSecret = it)
-                                )
+                                if (clientIdInput.isBlank() && it.isBlank() && defaults.isConfigured) {
+                                    viewModel.updateSyncConfig(
+                                        viewModel.syncConfig.copy(
+                                            clientId = defaults.clientId,
+                                            clientSecret = defaults.clientSecret
+                                        )
+                                    )
+                                } else if (clientIdInput.isNotBlank()) {
+                                    viewModel.updateSyncConfig(
+                                        viewModel.syncConfig.copy(clientId = clientIdInput, clientSecret = it)
+                                    )
+                                }
                             },
-                            label = { Text("Client Secret") },
+                            label = { Text("Client Secret（上書き用）") },
+                            placeholder = {
+                                Text(if (defaults.isConfigured) "組み込み済み（変更時のみ入力）" else "GOCSPX-...")
+                            },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        val defaults = viewModel.storage.bundledDefaultSyncConfig()
-                        if (defaults.isConfigured &&
-                            (clientIdInput != defaults.clientId || clientSecretInput != defaults.clientSecret)
-                        ) {
+                        if (defaults.isConfigured && !isUsingBundledDefaults) {
                             OutlinedButton(
                                 onClick = {
-                                    clientIdInput = defaults.clientId
-                                    clientSecretInput = defaults.clientSecret
+                                    clientIdInput = ""
+                                    clientSecretInput = ""
                                     viewModel.updateSyncConfig(
                                         viewModel.syncConfig.copy(
                                             clientId = defaults.clientId,

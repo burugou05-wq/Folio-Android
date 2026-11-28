@@ -22,6 +22,10 @@ import io.github.burugou05.folio.model.SyncState
 import io.github.burugou05.folio.model.WorkKind
 import io.github.burugou05.folio.model.newFolioUuid
 import io.github.burugou05.folio.ui.SuggestionUtils
+import io.github.burugou05.folio.ui.screens.ViewerZoomMath
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
@@ -230,6 +234,24 @@ class FolioCoreTest {
         assertTrue(AppUpdater.isVersionNewer("1.1.3", "1.1.2"))
         assertFalse(AppUpdater.isVersionNewer("1.1.2", "1.1.2"))
         assertFalse(AppUpdater.isVersionNewer("1.1.1", "1.1.2"))
+    }
+
+    @Test
+    fun viewerZoomMathClampsPanBoundsAccurately() {
+        val container = IntSize(1000, 2000)
+        // Landscape image 2000x1000 fits to 1000x500 inside 1000x2000
+        val fitted = ViewerZoomMath.fittedContentSize(container, Size(2000f, 1000f))
+        assertEquals(1000f, fitted.width, 0.01f)
+        assertEquals(500f, fitted.height, 0.01f)
+
+        // At 1f, zero pan allowed
+        assertEquals(Offset.Zero, ViewerZoomMath.clampOffset(Offset(100f, 100f), container, fitted, 1f))
+
+        // At 2f, image is 2000x1000 inside 1000x2000 -> horizontal excess = 500, vertical excess = 0
+        val max2x = ViewerZoomMath.maxPanOffset(container, fitted, 2f)
+        assertEquals(500f, max2x.x, 0.01f)
+        assertEquals(0f, max2x.y, 0.01f)
+        assertEquals(Offset(500f, 0f), ViewerZoomMath.clampOffset(Offset(999f, 300f), container, fitted, 2f))
     }
 }
 

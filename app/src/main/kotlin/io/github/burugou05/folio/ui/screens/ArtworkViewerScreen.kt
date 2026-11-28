@@ -5,27 +5,40 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateTo
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -45,11 +58,8 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.Fullscreen
-import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.ViewCarousel
@@ -64,19 +74,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -86,20 +95,62 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import io.github.burugou05.folio.model.Artwork
 import io.github.burugou05.folio.model.ViewerLayoutMode
 import io.github.burugou05.folio.model.WorkKind
 import io.github.burugou05.folio.ui.FolioViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+internal object ViewerZoomMath {
+    fun fittedContentSize(container: IntSize, intrinsic: Size): Size {
+        if (container.width <= 0 || container.height <= 0) return Size.Zero
+        val cw = container.width.toFloat()
+        val ch = container.height.toFloat()
+        if (intrinsic.width <= 0f || intrinsic.height <= 0f) return Size(cw, ch)
+        val aspectC = cw / ch
+        val aspectI = intrinsic.width / intrinsic.height
+        return if (aspectI > aspectC) {
+            Size(cw, cw / aspectI)
+        } else {
+            Size(ch * aspectI, ch)
+        }
+    }
+
+    fun maxPanOffset(container: IntSize, fitted: Size, scale: Float): Offset {
+        if (container.width <= 0 || container.height <= 0 || scale <= 1f) return Offset.Zero
+        val maxX = ((fitted.width * scale - container.width) / 2f).coerceAtLeast(0f)
+        val maxY = ((fitted.height * scale - container.height) / 2f).coerceAtLeast(0f)
+        return Offset(maxX, maxY)
+    }
+
+    fun clampOffset(raw: Offset, container: IntSize, fitted: Size, scale: Float): Offset {
+        if (scale <= 1f) return Offset.Zero
+        val max = maxPanOffset(container, fitted, scale)
+        return Offset(
+            x = raw.x.coerceIn(-max.x, max.x),
+            y = raw.y.coerceIn(-max.y, max.y)
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -109,86 +160,378 @@ fun ArtworkViewerScreen(
     isExpandedWidth: Boolean,
     onBack: () -> Unit
 ) {
-    var layoutMode by remember { mutableStateOf(ViewerLayoutMode.VERTICAL_SCROLL) }
-    var isFullScreen by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    // Default to X-style horizontal pager; user can toggle vertical comic scroll anytime
+    var layoutMode by remember { mutableStateOf(ViewerLayoutMode.SINGLE_PAGE) }
+    var showOverlayControls by remember { mutableStateOf(true) }
     var showInspectorSheet by remember { mutableStateOf(false) }
     var showTwoPaneInspector by remember { mutableStateOf(true) }
     var showDeleteDialog by remember { mutableStateOf(false) }
 
+    val pageCount = artwork.pages.size.coerceAtLeast(1)
     var currentPageIndex by remember(artwork.id) { mutableIntStateOf(0) }
-    val scrollListState = rememberLazyListState()
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { artwork.pages.size.coerceAtLeast(1) })
-    val scope = rememberCoroutineScope()
+    var activeZoomScale by remember(artwork.id) { mutableFloatStateOf(1f) }
+    var zoomResetTrigger by remember(artwork.id) { mutableIntStateOf(0) }
 
-    LaunchedEffect(artwork.pages.size) {
-        if (currentPageIndex >= artwork.pages.size) {
-            currentPageIndex = (artwork.pages.size - 1).coerceAtLeast(0)
+    // Swipe-up / swipe-down to dismiss state (when scale == 1f in horizontal pager mode)
+    var dismissDragY by remember(artwork.id) { mutableFloatStateOf(0f) }
+    var isDraggingDismiss by remember(artwork.id) { mutableStateOf(false) }
+    val animatedDismissY by animateFloatAsState(
+        targetValue = if (isDraggingDismiss) dismissDragY else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "dismissY"
+    )
+    val dismissThresholdPx = with(density) { 120.dp.toPx() }
+
+    val scrollListState = key(artwork.id) { rememberLazyListState() }
+    val pagerState = key(artwork.id) {
+        rememberPagerState(initialPage = 0, pageCount = { artwork.pages.size.coerceAtLeast(1) })
+    }
+
+    LaunchedEffect(artwork.id, artwork.pages.size) {
+        val maxIdx = (artwork.pages.size - 1).coerceAtLeast(0)
+        if (currentPageIndex > maxIdx) currentPageIndex = maxIdx
+        if (pagerState.currentPage > maxIdx && artwork.pages.isNotEmpty()) {
+            pagerState.scrollToPage(maxIdx)
         }
     }
 
-    LaunchedEffect(pagerState.currentPage) {
+    LaunchedEffect(pagerState.currentPage, layoutMode) {
         if (layoutMode == ViewerLayoutMode.SINGLE_PAGE) {
-            currentPageIndex = pagerState.currentPage
+            currentPageIndex = pagerState.currentPage.coerceIn(0, (artwork.pages.size - 1).coerceAtLeast(0))
+            activeZoomScale = 1f
         }
     }
 
-    Scaffold(
-        topBar = {
-            if (!isFullScreen) {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text(
-                                artwork.displayTitle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+    LaunchedEffect(scrollListState.firstVisibleItemIndex, layoutMode) {
+        if (layoutMode == ViewerLayoutMode.VERTICAL_SCROLL) {
+            currentPageIndex = scrollListState.firstVisibleItemIndex.coerceIn(0, (artwork.pages.size - 1).coerceAtLeast(0))
+        }
+    }
+
+    val appendPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.appendPagesFromUris(artwork.id, uris)
+        }
+    }
+
+    val bgAlpha = (1f - (abs(animatedDismissY) / with(density) { 420.dp.toPx() })).coerceIn(0.35f, 1f)
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = bgAlpha))
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .graphicsLayer {
+                    translationY = animatedDismissY
+                }
+        ) {
+            if (artwork.pages.isEmpty()) {
+                Text(
+                    text = "画像がありません",
+                    color = Color.White.copy(alpha = 0.7f),
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            } else if (layoutMode == ViewerLayoutMode.SINGLE_PAGE) {
+                HorizontalPager(
+                    state = pagerState,
+                    key = { idx ->
+                        artwork.pages.getOrNull(idx)?.id ?: "empty-$idx"
+                    },
+                    pageSpacing = 16.dp,
+                    beyondViewportPageCount = 1,
+                    modifier = Modifier.fillMaxSize()
+                ) { pageIndex ->
+                    val safeIdx = pageIndex.coerceIn(0, artwork.pages.lastIndex)
+                    val page = artwork.pages[safeIdx]
+                    val file = viewModel.storage.fileFor(page)
+                    val imageRequest = remember(file.absolutePath, file.length()) {
+                        ImageRequest.Builder(context)
+                            .data(file)
+                            .size(2560)
+                            .build()
+                    }
+                    ZoomablePhotoBox(
+                        pageKey = "${artwork.id}:${page.id}:$zoomResetTrigger",
+                        model = imageRequest,
+                        intrinsicHint = Size(page.pixelWidth.toFloat(), page.pixelHeight.toFloat()),
+                        horizontalPagerMode = true,
+                        onScaleChanged = { newScale ->
+                            if (safeIdx == pagerState.currentPage) {
+                                activeZoomScale = newScale
+                            }
+                        },
+                        onSingleTap = { showOverlayControls = !showOverlayControls },
+                        onVerticalDismissDrag = { deltaY ->
+                            isDraggingDismiss = true
+                            dismissDragY += deltaY
+                        },
+                        onVerticalDismissEnd = {
+                            isDraggingDismiss = false
+                            if (abs(dismissDragY) > dismissThresholdPx) {
+                                onBack()
+                            } else {
+                                dismissDragY = 0f
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = scrollListState,
+                    contentPadding = PaddingValues(top = 84.dp, bottom = 96.dp, start = 4.dp, end = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    itemsIndexed(artwork.pages, key = { _, p -> p.id }) { idx, page ->
+                        val file = viewModel.storage.fileFor(page)
+                        val imageRequest = remember(file.absolutePath, file.length()) {
+                            ImageRequest.Builder(context)
+                                .data(file)
+                                .size(2560)
+                                .build()
+                        }
+                        val aspect = if (page.pixelWidth > 0 && page.pixelHeight > 0) {
+                            page.pixelWidth.toFloat() / page.pixelHeight.toFloat()
+                        } else {
+                            0.75f
+                        }
+                        ZoomablePhotoBox(
+                            pageKey = "${artwork.id}:${page.id}:v:$zoomResetTrigger",
+                            model = imageRequest,
+                            intrinsicHint = Size(page.pixelWidth.toFloat(), page.pixelHeight.toFloat()),
+                            horizontalPagerMode = false,
+                            onScaleChanged = { newScale ->
+                                if (idx == currentPageIndex) activeZoomScale = newScale
+                            },
+                            onSingleTap = { showOverlayControls = !showOverlayControls },
+                            onVerticalDismissDrag = {},
+                            onVerticalDismissEnd = {},
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(aspect.coerceIn(0.25f, 4f))
+                        )
+                    }
+                }
+            }
+
+            // X-style Top Overlay Scrim & Controls
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showOverlayControls && !isDraggingDismiss,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.78f), Color.Transparent)
                             )
+                        )
+                        .statusBarsPadding()
+                        .padding(horizontal = 6.dp, vertical = 8.dp)
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "戻る",
+                            tint = Color.White
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp)
+                    ) {
+                        Text(
+                            text = artwork.displayTitle,
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (artwork.workKind == WorkKind.DERIVATIVE && artwork.sourceSeries.isNotEmpty()) {
+                                "${artwork.displayArtist} ・ ${artwork.sourceSeries}"
+                            } else {
+                                artwork.displayArtist
+                            },
+                            color = Color.White.copy(alpha = 0.78f),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (artwork.pages.size > 1) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(end = 4.dp)
+                        ) {
                             Text(
-                                if (artwork.workKind == WorkKind.DERIVATIVE && artwork.sourceSeries.isNotEmpty()) {
-                                    "${artwork.displayArtist} / ${artwork.sourceSeries}"
+                                text = "${(currentPageIndex + 1).coerceIn(1, pageCount)} / ${artwork.pages.size}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = {
+                            val targetPage = currentPageIndex
+                            val nextMode = if (layoutMode == ViewerLayoutMode.SINGLE_PAGE) {
+                                ViewerLayoutMode.VERTICAL_SCROLL
+                            } else {
+                                ViewerLayoutMode.SINGLE_PAGE
+                            }
+                            layoutMode = nextMode
+                            activeZoomScale = 1f
+                            scope.launch {
+                                if (nextMode == ViewerLayoutMode.SINGLE_PAGE) {
+                                    pagerState.scrollToPage(targetPage.coerceIn(0, (artwork.pages.size - 1).coerceAtLeast(0)))
                                 } else {
-                                    artwork.displayArtist
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                    scrollListState.scrollToItem(targetPage.coerceIn(0, (artwork.pages.size - 1).coerceAtLeast(0)))
+                                }
+                            }
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (layoutMode == ViewerLayoutMode.SINGLE_PAGE) {
+                                Icons.Outlined.ViewDay
+                            } else {
+                                Icons.Outlined.ViewCarousel
+                            },
+                            contentDescription = if (layoutMode == ViewerLayoutMode.SINGLE_PAGE) "縦スクロール表示に切替" else "横スワイプ表示に切替",
+                            tint = Color.White
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            if (isExpandedWidth) {
+                                showTwoPaneInspector = !showTwoPaneInspector
+                            } else {
+                                showInspectorSheet = true
+                            }
+                        }
+                    ) {
+                        Icon(
+                            Icons.Outlined.Info,
+                            contentDescription = "作品情報",
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+
+            // X-style Bottom Overlay Scrim, Page Dots & Quick Actions
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showOverlayControls && !isDraggingDismiss,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(150)),
+                modifier = Modifier.align(Alignment.BottomCenter)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.84f))
+                            )
+                        )
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    if (activeZoomScale > 1.05f) {
+                        Surface(
+                            onClick = {
+                                zoomResetTrigger++
+                                activeZoomScale = 1f
+                            },
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.2f)
+                        ) {
+                            Text(
+                                text = "${(activeZoomScale * 100).toInt()}% (タップでリセット)",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                             )
                         }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "戻る")
+                    }
+
+                    if (artwork.pages.size in 2..12 && layoutMode == ViewerLayoutMode.SINGLE_PAGE) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            repeat(artwork.pages.size) { idx ->
+                                val isActive = idx == pagerState.currentPage
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isActive) 8.dp else 6.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isActive) Color.White else Color.White.copy(alpha = 0.4f)
+                                        )
+                                        .clickable {
+                                            scope.launch { pagerState.animateScrollToPage(idx) }
+                                        }
+                                )
+                            }
                         }
-                    },
-                    actions = {
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         IconButton(onClick = { viewModel.toggleFavorite(artwork.id) }) {
                             Icon(
                                 imageVector = if (artwork.isFavorite) Icons.Outlined.Star else Icons.Outlined.StarBorder,
                                 contentDescription = "お気に入り",
-                                tint = if (artwork.isFavorite) Color(0xFFE5A913) else MaterialTheme.colorScheme.onSurface
+                                tint = if (artwork.isFavorite) Color(0xFFFFD13B) else Color.White
+                            )
+                        }
+                        IconButton(onClick = { viewModel.findSimilarArtworks(artwork.id) }) {
+                            Icon(
+                                imageVector = Icons.Outlined.GridView,
+                                contentDescription = "似たイラスト",
+                                tint = Color.White
                             )
                         }
                         IconButton(
                             onClick = {
-                                layoutMode = if (layoutMode == ViewerLayoutMode.VERTICAL_SCROLL) {
-                                    ViewerLayoutMode.SINGLE_PAGE
-                                } else {
-                                    ViewerLayoutMode.VERTICAL_SCROLL
-                                }
+                                appendPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
                             }
                         ) {
                             Icon(
-                                imageVector = if (layoutMode == ViewerLayoutMode.VERTICAL_SCROLL) {
-                                    Icons.Outlined.ViewCarousel
-                                } else {
-                                    Icons.Outlined.ViewDay
-                                },
-                                contentDescription = "表示モード切替"
+                                imageVector = Icons.Outlined.AddPhotoAlternate,
+                                contentDescription = "ページ追加",
+                                tint = Color.White
                             )
-                        }
-                        IconButton(onClick = { isFullScreen = true }) {
-                            Icon(Icons.Outlined.Fullscreen, contentDescription = "全画面表示")
                         }
                         IconButton(
                             onClick = {
@@ -199,138 +542,44 @@ fun ArtworkViewerScreen(
                                 }
                             }
                         ) {
-                            Icon(Icons.Outlined.Info, contentDescription = "作品情報")
-                        }
-                    }
-                )
-            }
-        }
-    ) { innerPadding ->
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            // Canvas
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(if (isFullScreen) Color.Black else MaterialTheme.colorScheme.background)
-            ) {
-                if (artwork.pages.isEmpty()) {
-                    Text(
-                        "画像がありません",
-                        modifier = Modifier.align(Alignment.Center),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else if (layoutMode == ViewerLayoutMode.VERTICAL_SCROLL) {
-                    LazyColumn(
-                        state = scrollListState,
-                        contentPadding = PaddingValues(vertical = 12.dp, horizontal = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTapGestures(onTap = { isFullScreen = !isFullScreen })
-                            }
-                    ) {
-                        itemsIndexed(artwork.pages, key = { _, p -> p.id }) { _, page ->
-                            ZoomablePageImage(
-                                model = viewModel.storage.fileFor(page),
-                                allowHorizontalSwipe = false,
-                                onSingleTap = { isFullScreen = !isFullScreen },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                } else {
-                    HorizontalPager(
-                        state = pagerState,
-                        modifier = Modifier.fillMaxSize()
-                    ) { pageIndex ->
-                        val page = artwork.pages[pageIndex]
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            ZoomablePageImage(
-                                model = viewModel.storage.fileFor(page),
-                                allowHorizontalSwipe = true,
-                                onSingleTap = { isFullScreen = !isFullScreen },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
-                }
-
-                // Bottom page indicator pill
-                if (artwork.pages.size > 1 && !isFullScreen) {
-                    Surface(
-                        shape = CircleShape,
-                        tonalElevation = 4.dp,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 16.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            val displayIndex = if (layoutMode == ViewerLayoutMode.SINGLE_PAGE) {
-                                pagerState.currentPage + 1
-                            } else {
-                                scrollListState.firstVisibleItemIndex + 1
-                            }
-                            Text(
-                                "$displayIndex / ${artwork.pages.size}",
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    }
-                }
-
-                if (isFullScreen) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.55f),
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(16.dp)
-                    ) {
-                        IconButton(onClick = { isFullScreen = false }) {
                             Icon(
-                                Icons.Outlined.FullscreenExit,
-                                contentDescription = "全画面を終了",
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = "情報・タグ編集",
                                 tint = Color.White
                             )
                         }
                     }
                 }
             }
+        }
 
-            // Tablet / Foldable 2-pane inspector
-            if (isExpandedWidth && !isFullScreen && showTwoPaneInspector) {
-                VerticalDivider()
+        // Tablet / Foldable 2-pane inspector
+        if (isExpandedWidth && showTwoPaneInspector) {
+            VerticalDivider()
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .width(340.dp)
+                    .fillMaxHeight()
+            ) {
                 ArtworkInspectorContent(
                     viewModel = viewModel,
                     artwork = artwork,
                     currentPageIndex = currentPageIndex,
                     onJumpToPage = { idx ->
-                        currentPageIndex = idx
+                        val clamped = idx.coerceIn(0, (artwork.pages.size - 1).coerceAtLeast(0))
+                        currentPageIndex = clamped
                         scope.launch {
                             if (layoutMode == ViewerLayoutMode.SINGLE_PAGE) {
-                                pagerState.animateScrollToPage(idx)
+                                pagerState.animateScrollToPage(clamped)
                             } else {
-                                scrollListState.animateScrollToItem(idx)
+                                scrollListState.animateScrollToItem(clamped)
                             }
                         }
                     },
                     onRequestDelete = { showDeleteDialog = true },
                     modifier = Modifier
-                        .width(340.dp)
-                        .fillMaxHeight()
+                        .fillMaxSize()
                         .verticalScroll(rememberScrollState())
                         .padding(16.dp)
                 )
@@ -350,13 +599,14 @@ fun ArtworkViewerScreen(
                 artwork = artwork,
                 currentPageIndex = currentPageIndex,
                 onJumpToPage = { idx ->
-                    currentPageIndex = idx
+                    val clamped = idx.coerceIn(0, (artwork.pages.size - 1).coerceAtLeast(0))
+                    currentPageIndex = clamped
                     showInspectorSheet = false
                     scope.launch {
                         if (layoutMode == ViewerLayoutMode.SINGLE_PAGE) {
-                            pagerState.animateScrollToPage(idx)
+                            pagerState.animateScrollToPage(clamped)
                         } else {
-                            scrollListState.animateScrollToItem(idx)
+                            scrollListState.animateScrollToItem(clamped)
                         }
                     }
                 },
@@ -397,56 +647,178 @@ fun ArtworkViewerScreen(
 }
 
 @Composable
-private fun ZoomablePageImage(
+private fun ZoomablePhotoBox(
+    pageKey: String,
     model: Any,
-    allowHorizontalSwipe: Boolean,
+    intrinsicHint: Size,
+    horizontalPagerMode: Boolean,
+    onScaleChanged: (Float) -> Unit,
     onSingleTap: () -> Unit,
+    onVerticalDismissDrag: (Float) -> Unit,
+    onVerticalDismissEnd: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-        val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
-        scale = nextScale
-        offset = if (nextScale > 1f) offset + panChange else Offset.Zero
+    val scope = rememberCoroutineScope()
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var imageSize by remember(pageKey) { mutableStateOf(intrinsicHint) }
+    var scale by remember(pageKey) { mutableFloatStateOf(1f) }
+    var offset by remember(pageKey) { mutableStateOf(Offset.Zero) }
+    var animJob by remember(pageKey) { mutableStateOf<Job?>(null) }
+
+    val fittedSize = remember(containerSize, imageSize) {
+        ViewerZoomMath.fittedContentSize(containerSize, imageSize)
     }
 
-    val gestureModifier = if (!allowHorizontalSwipe || scale > 1.02f) {
-        modifier
-            .transformable(state = transformState)
-            .pointerInput(Unit) {
+    fun updateZoom(nextScale: Float, nextOffset: Offset) {
+        scale = nextScale
+        offset = ViewerZoomMath.clampOffset(nextOffset, containerSize, fittedSize, nextScale)
+        onScaleChanged(nextScale)
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clipToBounds()
+            .onSizeChanged { containerSize = it }
+            .pointerInput(pageKey, horizontalPagerMode) {
                 detectTapGestures(
-                    onDoubleTap = {
-                        if (scale > 1.1f) {
-                            scale = 1f
-                            offset = Offset.Zero
+                    onTap = { onSingleTap() },
+                    onDoubleTap = { tapPos ->
+                        animJob?.cancel()
+                        val startScale = scale
+                        val startOffset = offset
+                        val targetScale: Float
+                        val targetOffset: Offset
+                        if (startScale > 1.15f) {
+                            targetScale = 1f
+                            targetOffset = Offset.Zero
                         } else {
-                            scale = 2.2f
+                            targetScale = 2.5f
+                            val center = Offset(containerSize.width / 2f, containerSize.height / 2f)
+                            val tapFromCenter = tapPos - center
+                            targetOffset = ViewerZoomMath.clampOffset(
+                                tapFromCenter * (1f - targetScale),
+                                containerSize,
+                                fittedSize,
+                                targetScale
+                            )
                         }
-                    },
-                    onTap = { onSingleTap() }
+                        animJob = scope.launch {
+                            AnimationState(0f).animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                            ) {
+                                val t = value
+                                updateZoom(
+                                    startScale + (targetScale - startScale) * t,
+                                    Offset(
+                                        startOffset.x + (targetOffset.x - startOffset.x) * t,
+                                        startOffset.y + (targetOffset.y - startOffset.y) * t
+                                    )
+                                )
+                            }
+                        }
+                    }
                 )
             }
-    } else {
-        modifier.pointerInput(Unit) {
-            detectTapGestures(
-                onDoubleTap = { scale = 2.2f },
-                onTap = { onSingleTap() }
-            )
-        }
-    }
+            .pointerInput(pageKey, horizontalPagerMode) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    animJob?.cancel()
 
-    AsyncImage(
-        model = model,
-        contentDescription = null,
-        contentScale = ContentScale.Fit,
-        modifier = gestureModifier.graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            translationX = offset.x
-            translationY = offset.y
-        }
-    )
+                    val touchSlop = viewConfiguration.touchSlop
+                    var pastSlop = false
+                    var accumulatedPan = Offset.Zero
+                    var draggingDismiss = false
+
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedChanges = event.changes.filter { it.pressed }
+                        if (pressedChanges.isEmpty()) break
+
+                        if (pressedChanges.size >= 2) {
+                            if (draggingDismiss) {
+                                draggingDismiss = false
+                                onVerticalDismissEnd()
+                            }
+                            // Always allow pinch-to-zoom from 1f smoothly without stealing single-finger pager swipes
+                            val zoom = event.calculateZoom()
+                            val pan = event.calculatePan()
+                            val centroid = event.calculateCentroid(useCurrent = false)
+
+                            val oldScale = scale
+                            val newScale = (oldScale * zoom).coerceIn(1f, 5f)
+                            val zoomFactor = if (oldScale > 0f) newScale / oldScale else 1f
+                            val center = Offset(containerSize.width / 2f, containerSize.height / 2f)
+                            val centroidFromCenter = if (centroid == Offset.Unspecified) Offset.Zero else centroid - center
+                            val rawOffset = offset * zoomFactor + pan + centroidFromCenter * (1f - zoomFactor)
+
+                            updateZoom(newScale, rawOffset)
+                            pastSlop = true
+                            pressedChanges.forEach { it.consume() }
+                        } else {
+                            val pan = event.calculatePan()
+                            accumulatedPan += pan
+                            if (!pastSlop && accumulatedPan.getDistance() > touchSlop) {
+                                pastSlop = true
+                            }
+
+                            if (pastSlop) {
+                                if (draggingDismiss) {
+                                    onVerticalDismissDrag(pan.y)
+                                    pressedChanges.forEach { it.consume() }
+                                } else if (scale > 1.02f) {
+                                    // Panning zoomed image, releasing horizontal edge to HorizontalPager!
+                                    val maxOff = ViewerZoomMath.maxPanOffset(containerSize, fittedSize, scale)
+                                    val horizontalDominant = abs(pan.x) > abs(pan.y)
+                                    val atLeftEdgeAndSwipingRight = pan.x > 0f && offset.x >= maxOff.x - 1.5f
+                                    val atRightEdgeAndSwipingLeft = pan.x < 0f && offset.x <= -maxOff.x + 1.5f
+
+                                    if (horizontalPagerMode && horizontalDominant && (atLeftEdgeAndSwipingRight || atRightEdgeAndSwipingLeft)) {
+                                        // Do not consume so HorizontalPager seamlessly turns page across edge
+                                    } else {
+                                        updateZoom(scale, offset + pan)
+                                        pressedChanges.forEach { it.consume() }
+                                    }
+                                } else if (horizontalPagerMode && abs(accumulatedPan.y) > abs(accumulatedPan.x) * 1.35f) {
+                                    // Vertical swipe down/up at 1f -> swipe to dismiss back to library
+                                    draggingDismiss = true
+                                    onVerticalDismissDrag(accumulatedPan.y)
+                                    pressedChanges.forEach { it.consume() }
+                                }
+                                // Note: at scale <= 1.02f:
+                                // - horizontal drags in HorizontalPager mode pass unconsumed to HorizontalPager
+                                // - vertical drags in LazyColumn mode pass unconsumed to LazyColumn
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+
+                    if (draggingDismiss) {
+                        onVerticalDismissEnd()
+                    }
+                }
+            }
+    ) {
+        AsyncImage(
+            model = model,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            onSuccess = { state ->
+                val intrinsic = state.painter.intrinsicSize
+                if (intrinsic.width > 0f && intrinsic.height > 0f) {
+                    imageSize = intrinsic
+                }
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
