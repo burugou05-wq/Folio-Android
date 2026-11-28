@@ -1,6 +1,9 @@
 # Folio for Android
 
-[Folio (macOS)](https://github.com/burugou05-wq/Folio) と Google Drive 経由で双方向同期できる Android 版イラスト管理アプリです。Kotlin / Jetpack Compose / Material Design 3 で実装しています。
+[![Folio (macOS)](https://img.shields.io/badge/macOS-Folio-24292F?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/burugou05-wq/Folio)
+[![Folio-Windows](https://img.shields.io/badge/Windows-Folio--Windows-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/burugou05-wq/Folio-Windows)
+
+[Folio (macOS)](https://github.com/burugou05-wq/Folio) / [Folio (Windows)](https://github.com/burugou05-wq/Folio-Windows) と Google Drive 経由で双方向同期できる Android 版イラスト管理アプリです。Kotlin / Jetpack Compose / Material Design 3 で実装しています。
 
 ## 主な機能
 
