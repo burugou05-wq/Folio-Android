@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Back stacked illustration card (rotated ~5.7 deg) -->
+    <group
+        android:pivotX="58"
+        android:pivotY="54"
+        android:rotation="5.7">
+        <path
+            android:fillColor="#E8B8C7DE"
+            android:pathData="M34,26 L82,26 Q86,26 86,30 L86,78 Q86,82 82,82 L34,82 Q30,82 30,78 L30,30 Q30,26 34,26 Z" />
+    </group>
+
+    <!-- Soft drop shadow behind front card -->
+    <group
+        android:pivotX="52"
+        android:pivotY="55"
+        android:rotation="-1.7">
+        <path
+            android:fillColor="#22000000"
+            android:pathData="M28,28 L76,28 Q80.5,28 80.5,32.5 L80.5,83.5 Q80.5,88 76,88 L28,88 Q23.5,88 23.5,83.5 L23.5,32.5 Q23.5,28 28,28 Z" />
+    </group>
+
+    <!-- Front stacked card + minimal horizon artwork window -->
+    <group
+        android:pivotX="52"
+        android:pivotY="55"
+        android:rotation="-1.7">
+        <path
+            android:fillColor="#FAFFFFFF"
+            android:pathData="M28,26 L76,26 Q80.5,26 80.5,30.5 L80.5,81.5 Q80.5,86 76,86 L28,86 Q23.5,86 23.5,81.5 L23.5,30.5 Q23.5,26 28,26 Z" />
+
+        <clip-path android:pathData="M32.5,32 L71.5,32 Q74.5,32 74.5,35 L74.5,66 Q74.5,69 71.5,69 L32.5,69 Q29.5,69 29.5,66 L29.5,35 Q29.5,32 32.5,32 Z" />
+
+        <!-- Sky gradient -->
+        <path android:pathData="M29.5,32 L74.5,32 L74.5,69 L29.5,69 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:endX="52"
+                    android:endY="69"
+                    android:startX="52"
+                    android:startY="32"
+                    android:type="linear">
+                    <item android:color="#FF336BC2" android:offset="0" />
+                    <item android:color="#FF8FC2ED" android:offset="1" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- Sun -->
+        <path
+            android:fillColor="#E6FFFFFF"
+            android:pathData="M62,38 A4,4 0 1,0 62,46 A4,4 0 1,0 62,38 Z" />
+
+        <!-- Minimalist hill silhouette -->
+        <path
+            android:fillColor="#D91C386B"
+            android:pathData="M29.5,69 L29.5,58 Q52,47 74.5,56 L74.5,69 Z" />
+    </group>
+</vector>

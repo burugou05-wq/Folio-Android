@@ -1,0 +1,34 @@
+# Folio for Android
+
+[Folio (macOS)](https://github.com/burugou05-wq/Folio) と Google Drive 経由で双方向同期できる Android 版イラスト管理アプリです。Kotlin / Jetpack Compose / Material Design 3 で実装しています。
+
+## 主な機能
+
+- **Material 3 純正デザイン**: Dynamic Color・Edge-to-Edge・Predictive Back・タブレット 2 ペイン表示に対応。
+- **作品登録**: Android Photo Picker からの複数枚選択、X（Twitter）リンクからのオリジナル画質取得（`@username` 自動設定）、共有シート連携（Share Intent）に対応。
+- **作品ビューア & 詳細編集**: 連続縦スクロール / 1 ページ表示、ピンチ・ダブルタップ拡大、ページ並べ替え・表紙設定、タグ / キャラクター / 作者 / 元作品 / 元リンク / メモの編集。
+- **オンデバイス検索**: 文字検索、色調・ML Kit ラベル・日英コンセプト辞書を使ったオフライン AI 検索、似たイラスト検索。
+- **Google Drive 双方向同期**: マイドライブの `Folio/` フォルダを使い、macOS 版との作品追加・編集・ページ変更・削除（Tombstone）を双方向同期。サインアウトやアカウント切り替えにも対応。
+
+## 動作環境
+
+- Android 10（API 29）以上
+
+## インストール
+
+[Releases](https://github.com/burugou05-wq/Folio-Android/releases) から最新の APK をダウンロードしてインストールしてください。
+
+## ビルド方法
+
+`local.properties`（または環境変数 `FOLIO_GOOGLE_CLIENT_ID` / `FOLIO_GOOGLE_CLIENT_SECRET`）を設定したうえで以下を実行します。
+
+```bash
+./gradlew testDebugUnitTest assembleDebug
+```
+
+`app/build/outputs/apk/debug/app-debug.apk` に APK が生成されます。
+
+## 仕様書
+
+- [Android アプリ仕様書](docs/android-app-spec.md)
+- [Google Drive 同期仕様書](docs/google-drive-sync-spec.md)
