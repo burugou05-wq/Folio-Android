@@ -9,6 +9,7 @@ import io.github.burugou05.folio.MainActivity
 import io.github.burugou05.folio.model.GoogleAuthTokens
 import io.github.burugou05.folio.model.GoogleSyncConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
@@ -114,8 +115,12 @@ class GoogleAuthService(
                 customTabs.launchUrl(context, authUrl)
             }
 
-            val code = withTimeout(180_000L) {
-                waitForLoopbackCode(server, expectedState, context)
+            val code = try {
+                withTimeout(180_000L) {
+                    waitForLoopbackCode(server, expectedState, context)
+                }
+            } catch (_: TimeoutCancellationException) {
+                error("Google サインインがタイムアウトしました。もう一度お試しください。")
             }
 
             var newTokens = exchangeCode(
@@ -321,7 +326,13 @@ class GoogleAuthService(
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 val err = runCatching { json.decodeFromString<OAuthErrorResponse>(text) }.getOrNull()
-                val detail = err?.let { "${it.error}: ${it.error_description ?: ""}" } ?: "HTTP ${resp.code}"
+                val detail = when (err?.error?.lowercase()) {
+                    "invalid_grant" -> "認証トークンの有効期限が切れているか、取り消されています。再サインインしてください"
+                    "access_denied" -> "アクセスが拒否されました"
+                    "invalid_client", "unauthorized_client" -> "OAuth クライアント設定が無効です"
+                    null -> "HTTP ${resp.code}"
+                    else -> "${err.error}: ${err.error_description ?: ""}"
+                }
                 error("トークン取得に失敗しました ($detail)")
             }
             val parsed = json.decodeFromString<TokenResponse>(text)

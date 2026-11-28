@@ -247,6 +247,7 @@ fun ArtworkViewerScreen(
                     key = { idx ->
                         artwork.pages.getOrNull(idx)?.id ?: "empty-$idx"
                     },
+                    userScrollEnabled = activeZoomScale <= 1.02f,
                     pageSpacing = 16.dp,
                     beyondViewportPageCount = 1,
                     modifier = Modifier.fillMaxSize()
@@ -257,7 +258,7 @@ fun ArtworkViewerScreen(
                     val imageRequest = remember(file.absolutePath, file.length()) {
                         ImageRequest.Builder(context)
                             .data(file)
-                            .size(2560)
+                            .size(4096)
                             .build()
                     }
                     ZoomablePhotoBox(
@@ -271,6 +272,12 @@ fun ArtworkViewerScreen(
                             }
                         },
                         onSingleTap = { showOverlayControls = !showOverlayControls },
+                        onTurnPage = { delta ->
+                            val next = (safeIdx + delta).coerceIn(0, artwork.pages.lastIndex)
+                            if (next != safeIdx) {
+                                scope.launch { pagerState.animateScrollToPage(next) }
+                            }
+                        },
                         onVerticalDismissDrag = { deltaY ->
                             isDraggingDismiss = true
                             dismissDragY += deltaY
@@ -298,7 +305,7 @@ fun ArtworkViewerScreen(
                         val imageRequest = remember(file.absolutePath, file.length()) {
                             ImageRequest.Builder(context)
                                 .data(file)
-                                .size(2560)
+                                .size(4096)
                                 .build()
                         }
                         val aspect = if (page.pixelWidth > 0 && page.pixelHeight > 0) {
@@ -654,6 +661,7 @@ private fun ZoomablePhotoBox(
     horizontalPagerMode: Boolean,
     onScaleChanged: (Float) -> Unit,
     onSingleTap: () -> Unit,
+    onTurnPage: (Int) -> Unit = {},
     onVerticalDismissDrag: (Float) -> Unit,
     onVerticalDismissEnd: () -> Unit,
     modifier: Modifier = Modifier
@@ -727,9 +735,12 @@ private fun ZoomablePhotoBox(
                     animJob?.cancel()
 
                     val touchSlop = viewConfiguration.touchSlop
+                    val overswipeThreshold = 48.dp.toPx()
                     var pastSlop = false
                     var accumulatedPan = Offset.Zero
                     var draggingDismiss = false
+                    var edgeOverswipeX = 0f
+                    var turnedPageThisGesture = false
 
                     do {
                         val event = awaitPointerEvent()
@@ -741,6 +752,7 @@ private fun ZoomablePhotoBox(
                                 draggingDismiss = false
                                 onVerticalDismissEnd()
                             }
+                            edgeOverswipeX = 0f
                             // Always allow pinch-to-zoom from 1f smoothly without stealing single-finger pager swipes
                             val zoom = event.calculateZoom()
                             val pan = event.calculatePan()
@@ -768,15 +780,22 @@ private fun ZoomablePhotoBox(
                                     onVerticalDismissDrag(pan.y)
                                     pressedChanges.forEach { it.consume() }
                                 } else if (scale > 1.02f) {
-                                    // Panning zoomed image, releasing horizontal edge to HorizontalPager!
                                     val maxOff = ViewerZoomMath.maxPanOffset(containerSize, fittedSize, scale)
                                     val horizontalDominant = abs(pan.x) > abs(pan.y)
                                     val atLeftEdgeAndSwipingRight = pan.x > 0f && offset.x >= maxOff.x - 1.5f
                                     val atRightEdgeAndSwipingLeft = pan.x < 0f && offset.x <= -maxOff.x + 1.5f
 
                                     if (horizontalPagerMode && horizontalDominant && (atLeftEdgeAndSwipingRight || atRightEdgeAndSwipingLeft)) {
-                                        // Do not consume so HorizontalPager seamlessly turns page across edge
+                                        if (!turnedPageThisGesture) {
+                                            edgeOverswipeX += pan.x
+                                            if (abs(edgeOverswipeX) >= overswipeThreshold) {
+                                                turnedPageThisGesture = true
+                                                onTurnPage(if (edgeOverswipeX < 0f) 1 else -1)
+                                            }
+                                        }
+                                        pressedChanges.forEach { it.consume() }
                                     } else {
+                                        edgeOverswipeX = 0f
                                         updateZoom(scale, offset + pan)
                                         pressedChanges.forEach { it.consume() }
                                     }
@@ -786,9 +805,6 @@ private fun ZoomablePhotoBox(
                                     onVerticalDismissDrag(accumulatedPan.y)
                                     pressedChanges.forEach { it.consume() }
                                 }
-                                // Note: at scale <= 1.02f:
-                                // - horizontal drags in HorizontalPager mode pass unconsumed to HorizontalPager
-                                // - vertical drags in LazyColumn mode pass unconsumed to LazyColumn
                             }
                         }
                     } while (event.changes.any { it.pressed })

@@ -24,8 +24,8 @@ android {
     applicationId = "io.github.burugou05.folio"
     minSdk = 29
     targetSdk = 36
-    versionCode = 13
-    versionName = "1.1.5"
+    versionCode = 14
+    versionName = "1.1.6"
     buildConfigField("String", "FOLIO_GOOGLE_CLIENT_ID", "\"${folioGoogleClientId.replace("\"", "\\\"")}\"")
     buildConfigField("String", "FOLIO_GOOGLE_CLIENT_SECRET", "\"${folioGoogleClientSecret.replace("\"", "\\\"")}\"")
   }

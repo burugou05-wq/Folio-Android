@@ -20,6 +20,7 @@ import io.github.burugou05.folio.data.GoogleDriveTransport
 import io.github.burugou05.folio.data.LibraryStorage
 import io.github.burugou05.folio.data.LibrarySyncEngine
 import io.github.burugou05.folio.data.SemanticSearchEngine
+import io.github.burugou05.folio.data.SyncErrorFormatter
 import io.github.burugou05.folio.data.VisualAnalyzer
 import io.github.burugou05.folio.data.XDownloadResult
 import io.github.burugou05.folio.data.XMediaDownloader
@@ -705,7 +706,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 syncWithGoogleDrive(userInitiated = true)
             }.onFailure { err ->
                 refreshAuthSnapshot()
-                syncStatus = SyncStatus.Error(err.localizedMessage ?: "Google サインインに失敗しました")
+                syncStatus = SyncStatus.Error(SyncErrorFormatter.format(err))
             }
         }
     }
@@ -871,7 +872,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     scheduleMissingAnalysis()
                 }
             }.onFailure { err ->
-                val msg = err.localizedMessage ?: "同期に失敗しました"
+                val msg = SyncErrorFormatter.format(err)
                 syncStatus = SyncStatus.Error(msg)
                 if (userInitiated && !isSyncSheetVisible) {
                     errorMessage = "Google Drive 同期エラー: $msg"

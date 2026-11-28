@@ -8,6 +8,7 @@ import io.github.burugou05.folio.data.GoogleDriveTransport
 import io.github.burugou05.folio.data.LibraryStorage
 import io.github.burugou05.folio.data.LibrarySyncEngine
 import io.github.burugou05.folio.data.SemanticSearchEngine
+import io.github.burugou05.folio.data.SyncErrorFormatter
 import io.github.burugou05.folio.data.XLinkKind
 import io.github.burugou05.folio.data.XMediaDownloader
 import io.github.burugou05.folio.model.Artwork
@@ -252,6 +253,18 @@ class FolioCoreTest {
         assertEquals(500f, max2x.x, 0.01f)
         assertEquals(0f, max2x.y, 0.01f)
         assertEquals(Offset(500f, 0f), ViewerZoomMath.clampOffset(Offset(999f, 300f), container, fitted, 2f))
+    }
+
+    @Test
+    fun syncErrorFormatterTranslatesNetworkAndOAuthErrorsToJapanese() {
+        val dns = java.net.UnknownHostException("oauth2.googleapis.com")
+        assertTrue(SyncErrorFormatter.format(dns).contains("ネットワークに接続できません"))
+
+        val auth = IllegalStateException("invalid_grant: Token has been expired or revoked.")
+        assertTrue(SyncErrorFormatter.format(auth).contains("認証が期限切れ"))
+
+        val quota = IllegalStateException("Google Drive API error (HTTP 403): storageQuotaExceeded")
+        assertTrue(SyncErrorFormatter.format(quota).contains("空き容量が不足"))
     }
 }
 

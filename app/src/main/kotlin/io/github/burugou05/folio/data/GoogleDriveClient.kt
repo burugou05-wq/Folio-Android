@@ -331,7 +331,15 @@ class GoogleDriveClient(
                 }
                 if (!resp.isSuccessful) {
                     val detail = bytes.toString(Charsets.UTF_8)
-                    error("Google Drive API エラー (HTTP ${resp.code}): $detail")
+                    val lower = detail.lowercase()
+                    when {
+                        "storagequotaexceeded" in lower ->
+                            error("Google ドライブの空き容量が不足しています。")
+                        resp.code == 429 || "ratelimitexceeded" in lower ->
+                            error("Google Drive へのアクセスが集中しています。少し待ってから再試行してください。")
+                        else ->
+                            error("Google Drive との通信エラー (HTTP ${resp.code}): $detail")
+                    }
                 }
                 bytes
             }

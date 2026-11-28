@@ -18,6 +18,10 @@ import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSiz
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import io.github.burugou05.folio.ui.FolioViewModel
@@ -49,6 +53,17 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background
                 ) {
                     val libraryGridState = rememberLazyGridState()
+                    var previousListContext by remember {
+                        mutableStateOf(
+                            listOf(
+                                viewModel.selectedFilter,
+                                viewModel.searchText,
+                                viewModel.searchMode,
+                                viewModel.sortOrder,
+                                viewModel.similarityAnchorId
+                            )
+                        )
+                    }
 
                     LaunchedEffect(libraryGridState) {
                         snapshotFlow {
@@ -56,6 +71,28 @@ class MainActivity : ComponentActivity() {
                         }.collect { (index, offset) ->
                             if (viewModel.selectedArtworkId == null) {
                                 viewModel.updateCurrentScrollPosition(index, offset)
+                            }
+                        }
+                    }
+
+                    LaunchedEffect(
+                        viewModel.selectedFilter,
+                        viewModel.searchText,
+                        viewModel.searchMode,
+                        viewModel.sortOrder,
+                        viewModel.similarityAnchorId
+                    ) {
+                        val currentKey = listOf(
+                            viewModel.selectedFilter,
+                            viewModel.searchText,
+                            viewModel.searchMode,
+                            viewModel.sortOrder,
+                            viewModel.similarityAnchorId
+                        )
+                        if (currentKey != previousListContext) {
+                            previousListContext = currentKey
+                            if (viewModel.pendingScrollRestore == null && viewModel.selectedArtworkId == null) {
+                                libraryGridState.scrollToItem(0, 0)
                             }
                         }
                     }
