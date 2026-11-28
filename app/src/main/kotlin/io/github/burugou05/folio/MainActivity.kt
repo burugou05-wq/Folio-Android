@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -16,6 +17,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import io.github.burugou05.folio.ui.FolioViewModel
 import io.github.burugou05.folio.ui.screens.ArtworkViewerScreen
@@ -45,6 +48,27 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
+                    val libraryGridState = rememberLazyGridState()
+
+                    LaunchedEffect(libraryGridState) {
+                        snapshotFlow {
+                            libraryGridState.firstVisibleItemIndex to libraryGridState.firstVisibleItemScrollOffset
+                        }.collect { (index, offset) ->
+                            if (viewModel.selectedArtworkId == null) {
+                                viewModel.updateCurrentScrollPosition(index, offset)
+                            }
+                        }
+                    }
+
+                    LaunchedEffect(viewModel.pendingScrollRestore, viewModel.selectedArtworkId) {
+                        if (viewModel.selectedArtworkId == null) {
+                            viewModel.pendingScrollRestore?.let { (index, offset) ->
+                                libraryGridState.scrollToItem(index, offset)
+                                viewModel.consumePendingScrollRestore()
+                            }
+                        }
+                    }
+
                     BackHandler(enabled = viewModel.selectedArtworkId != null || viewModel.canGoBack) {
                         viewModel.goBack()
                     }
@@ -60,7 +84,8 @@ class MainActivity : ComponentActivity() {
                     } else {
                         LibraryScreen(
                             viewModel = viewModel,
-                            isExpandedWidth = isExpandedWidth
+                            isExpandedWidth = isExpandedWidth,
+                            gridState = libraryGridState
                         )
                     }
 

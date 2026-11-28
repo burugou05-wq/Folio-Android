@@ -61,7 +61,9 @@ data class NavigationSnapshot(
     val selectedArtworkId: String?,
     val similarityAnchorId: String?,
     val searchText: String,
-    val searchMode: SearchMode
+    val searchMode: SearchMode,
+    val scrollIndex: Int = 0,
+    val scrollOffset: Int = 0
 )
 
 data class PendingImportPayload(
@@ -118,7 +120,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var updateDialogState by mutableStateOf<UpdateDialogState?>(null)
         private set
+    var pendingScrollRestore by mutableStateOf<Pair<Int, Int>?>(null)
+        private set
     var errorMessage by mutableStateOf<String?>(null)
+
+    private var currentScrollIndex = 0
+    private var currentScrollOffset = 0
 
     private val backStack = mutableListOf<NavigationSnapshot>()
     private val forwardStack = mutableListOf<NavigationSnapshot>()
@@ -263,13 +270,30 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     // MARK: - Navigation
 
+    fun updateCurrentScrollPosition(index: Int, offset: Int) {
+        currentScrollIndex = index
+        currentScrollOffset = offset
+    }
+
+    fun consumePendingScrollRestore() {
+        pendingScrollRestore = null
+    }
+
     private fun currentSnapshot() = NavigationSnapshot(
         selectedFilter = selectedFilter,
         selectedArtworkId = selectedArtworkId,
         similarityAnchorId = similarityAnchorId,
         searchText = searchText,
-        searchMode = searchMode
+        searchMode = searchMode,
+        scrollIndex = currentScrollIndex,
+        scrollOffset = currentScrollOffset
     )
+
+    private fun isSameListContext(a: NavigationSnapshot, b: NavigationSnapshot): Boolean =
+        a.selectedFilter == b.selectedFilter &&
+            a.similarityAnchorId == b.similarityAnchorId &&
+            a.searchText == b.searchText &&
+            a.searchMode == b.searchMode
 
     private fun performNavigation(mutate: () -> Unit) {
         val before = currentSnapshot()
@@ -282,6 +306,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             }
             forwardStack.clear()
             canGoBack = backStack.isNotEmpty()
+            if (!isSameListContext(before, after)) {
+                pendingScrollRestore = 0 to 0
+            }
         }
     }
 
@@ -306,7 +333,11 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         while (backStack.isNotEmpty()) {
             val prev = backStack.removeAt(backStack.lastIndex)
             if (!isSnapshotValid(prev)) continue
-            forwardStack += currentSnapshot()
+            val current = currentSnapshot()
+            forwardStack += current
+            if (!isSameListContext(current, prev)) {
+                pendingScrollRestore = prev.scrollIndex to prev.scrollOffset
+            }
             selectedFilter = prev.selectedFilter
             selectedArtworkId = prev.selectedArtworkId
             similarityAnchorId = prev.similarityAnchorId
