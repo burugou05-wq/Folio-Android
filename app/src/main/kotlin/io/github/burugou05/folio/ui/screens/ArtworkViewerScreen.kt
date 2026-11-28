@@ -463,7 +463,9 @@ private fun ArtworkInspectorContent(
 
     var title by remember(artwork.id, artwork.title) { mutableStateOf(artwork.title) }
     var artist by remember(artwork.id, artwork.artist) { mutableStateOf(artwork.artist) }
+    var isArtistQueryActive by remember(artwork.id) { mutableStateOf(false) }
     var sourceSeries by remember(artwork.id, artwork.sourceSeries) { mutableStateOf(artwork.sourceSeries) }
+    var isSeriesQueryActive by remember(artwork.id) { mutableStateOf(false) }
     var note by remember(artwork.id, artwork.note) { mutableStateOf(artwork.note) }
     var newLinkUrl by remember { mutableStateOf("") }
     var newLinkLabel by remember { mutableStateOf("") }
@@ -582,11 +584,22 @@ private fun ArtworkInspectorContent(
             value = artist,
             onValueChange = {
                 artist = it
+                isArtistQueryActive = true
                 viewModel.updateArtwork(artwork.copy(artist = it))
             },
             label = { Text("作者") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
+        )
+        SingleValueSuggestionsRow(
+            allNames = viewModel.allArtists.map { it.first },
+            query = if (isArtistQueryActive) artist else "",
+            currentValue = artist,
+            onSelect = { selected ->
+                artist = selected
+                isArtistQueryActive = false
+                viewModel.updateArtwork(artwork.copy(artist = selected))
+            }
         )
 
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -606,11 +619,22 @@ private fun ArtworkInspectorContent(
                 value = sourceSeries,
                 onValueChange = {
                     sourceSeries = it
+                    isSeriesQueryActive = true
                     viewModel.updateArtwork(artwork.copy(sourceSeries = it))
                 },
                 label = { Text("元作品") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
+            )
+            SingleValueSuggestionsRow(
+                allNames = viewModel.allSeries.map { it.first },
+                query = if (isSeriesQueryActive) sourceSeries else "",
+                currentValue = sourceSeries,
+                onSelect = { selected ->
+                    sourceSeries = selected
+                    isSeriesQueryActive = false
+                    viewModel.updateArtwork(artwork.copy(sourceSeries = selected))
+                }
             )
         }
 

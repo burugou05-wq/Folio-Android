@@ -49,6 +49,7 @@ import coil.compose.AsyncImage
 import io.github.burugou05.folio.model.WorkKind
 import io.github.burugou05.folio.ui.FolioViewModel
 import io.github.burugou05.folio.ui.PendingImportPayload
+import io.github.burugou05.folio.ui.SuggestionUtils
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -62,8 +63,10 @@ fun ImportArtworkSheet(
     var importAsSingle by remember(payload) { mutableStateOf(true) }
     var title by remember(payload) { mutableStateOf(payload.suggestedTitle) }
     var artist by remember(payload) { mutableStateOf(payload.suggestedArtist) }
+    var isArtistQueryActive by remember(payload) { mutableStateOf(false) }
     var workKind by remember(payload) { mutableStateOf(WorkKind.ORIGINAL) }
     var sourceSeries by remember(payload) { mutableStateOf("") }
+    var isSeriesQueryActive by remember(payload) { mutableStateOf(false) }
     var characters by remember(payload) { mutableStateOf(emptyList<String>()) }
     var tags by remember(payload) { mutableStateOf(emptyList<String>()) }
     var sourceUrl by remember(payload) { mutableStateOf(payload.suggestedSourceUrl) }
@@ -159,18 +162,23 @@ fun ImportArtworkSheet(
 
             OutlinedTextField(
                 value = artist,
-                onValueChange = { artist = it },
+                onValueChange = {
+                    artist = it
+                    isArtistQueryActive = true
+                },
                 label = { Text("作者") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            if (viewModel.allArtists.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    viewModel.allArtists.take(8).forEach { (name, _) ->
-                        AssistChip(onClick = { artist = name }, label = { Text(name) })
-                    }
+            SingleValueSuggestionsRow(
+                allNames = viewModel.allArtists.map { it.first },
+                query = if (isArtistQueryActive) artist else "",
+                currentValue = artist,
+                onSelect = { selected ->
+                    artist = selected
+                    isArtistQueryActive = false
                 }
-            }
+            )
 
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 WorkKind.entries.forEachIndexed { index, kind ->
@@ -187,18 +195,23 @@ fun ImportArtworkSheet(
             if (workKind == WorkKind.DERIVATIVE) {
                 OutlinedTextField(
                     value = sourceSeries,
-                    onValueChange = { sourceSeries = it },
+                    onValueChange = {
+                        sourceSeries = it
+                        isSeriesQueryActive = true
+                    },
                     label = { Text("元作品") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (viewModel.allSeries.isNotEmpty()) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        viewModel.allSeries.take(8).forEach { (name, _) ->
-                            AssistChip(onClick = { sourceSeries = name }, label = { Text(name) })
-                        }
+                SingleValueSuggestionsRow(
+                    allNames = viewModel.allSeries.map { it.first },
+                    query = if (isSeriesQueryActive) sourceSeries else "",
+                    currentValue = sourceSeries,
+                    onSelect = { selected ->
+                        sourceSeries = selected
+                        isSeriesQueryActive = false
                     }
-                }
+                )
             }
 
             ChipInputSection(
@@ -271,6 +284,31 @@ fun ImportArtworkSheet(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+fun SingleValueSuggestionsRow(
+    allNames: List<String>,
+    query: String,
+    currentValue: String,
+    onSelect: (String) -> Unit
+) {
+    val trimmedCurrent = currentValue.trim()
+    val exclude = if (trimmedCurrent.isEmpty()) emptySet() else setOf(trimmedCurrent)
+    val matches = SuggestionUtils.filterSuggestions(
+        candidates = allNames,
+        query = query,
+        exclude = exclude,
+        limit = 8
+    )
+    if (matches.isNotEmpty()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            matches.forEach { name ->
+                AssistChip(onClick = { onSelect(name) }, label = { Text(name) })
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun ChipInputSection(
     title: String,
     items: List<String>,
@@ -324,13 +362,22 @@ fun ChipInputSection(
             }
         }
 
-        val unusedSuggestions = suggestions.filter { it !in items }.take(8)
+        val activeQuery = SuggestionUtils.extractActiveQuery(draft)
+        val unusedSuggestions = SuggestionUtils.filterSuggestions(
+            candidates = suggestions,
+            query = activeQuery,
+            exclude = items.toSet(),
+            limit = 8
+        )
         if (unusedSuggestions.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 unusedSuggestions.forEach { suggestion ->
                     FilterChip(
                         selected = false,
-                        onClick = { onAdd(suggestion) },
+                        onClick = {
+                            draft = SuggestionUtils.stripActiveQuery(draft)
+                            onAdd(suggestion)
+                        },
                         label = { Text("+ $suggestion") }
                     )
                 }

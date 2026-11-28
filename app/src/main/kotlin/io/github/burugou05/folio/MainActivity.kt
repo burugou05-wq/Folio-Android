@@ -22,6 +22,7 @@ import io.github.burugou05.folio.ui.screens.ArtworkViewerScreen
 import io.github.burugou05.folio.ui.screens.GoogleSyncSheet
 import io.github.burugou05.folio.ui.screens.ImportArtworkSheet
 import io.github.burugou05.folio.ui.screens.LibraryScreen
+import io.github.burugou05.folio.ui.screens.UpdateDialog
 import io.github.burugou05.folio.ui.screens.XLinkImportSheet
 import io.github.burugou05.folio.ui.theme.FolioTheme
 
@@ -85,6 +86,14 @@ class MainActivity : ComponentActivity() {
                         GoogleSyncSheet(
                             viewModel = viewModel,
                             onDismiss = { viewModel.isSyncSheetVisible = false }
+                        )
+                    }
+
+                    viewModel.updateDialogState?.let { state ->
+                        UpdateDialog(
+                            viewModel = viewModel,
+                            state = state,
+                            onDismiss = { viewModel.dismissUpdateDialog() }
                         )
                     }
 

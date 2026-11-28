@@ -11,6 +11,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.burugou05.folio.data.AndroidReleaseInfo
+import io.github.burugou05.folio.data.ApkInstallLaunchResult
+import io.github.burugou05.folio.data.AppUpdater
 import io.github.burugou05.folio.data.GoogleAuthService
 import io.github.burugou05.folio.data.GoogleDriveClient
 import io.github.burugou05.folio.data.GoogleDriveTransport
@@ -34,10 +37,24 @@ import io.github.burugou05.folio.model.SyncState
 import io.github.burugou05.folio.model.SyncStatus
 import io.github.burugou05.folio.model.WorkKind
 import io.github.burugou05.folio.model.newFolioUuid
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+
+sealed interface UpdateDialogState {
+    data object Checking : UpdateDialogState
+    data object UpToDate : UpdateDialogState
+    data class Available(
+        val release: AndroidReleaseInfo,
+        val downloadedApk: File? = null,
+        val isDownloading: Boolean = false,
+        val progress: Float = 0f,
+        val statusMessage: String? = null
+    ) : UpdateDialogState
+    data class Error(val message: String) : UpdateDialogState
+}
 
 data class NavigationSnapshot(
     val selectedFilter: SidebarFilter,
@@ -66,6 +83,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     val authService = GoogleAuthService(storage)
     private val searchEngine = SemanticSearchEngine()
     private val xDownloader = XMediaDownloader()
+    private val appUpdater = AppUpdater()
 
     var artworks by mutableStateOf<List<Artwork>>(emptyList())
         private set
@@ -98,6 +116,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     var isSyncSheetVisible by mutableStateOf(false)
     var isIndexingInBackground by mutableStateOf(false)
         private set
+    var updateDialogState by mutableStateOf<UpdateDialogState?>(null)
+        private set
     var errorMessage by mutableStateOf<String?>(null)
 
     private val backStack = mutableListOf<NavigationSnapshot>()
@@ -107,11 +127,14 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     private var indexingJob: Job? = null
     private var autoSyncJob: Job? = null
+    private var updateJob: Job? = null
     private var hasPerformedLaunchSync = false
+    private var hasPerformedLaunchUpdateCheck = false
 
     init {
         loadAll()
         performLaunchSyncIfNeeded()
+        performLaunchUpdateCheck()
     }
 
     fun loadAll() {
@@ -671,6 +694,93 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (authService.isSignedIn && authService.config.autoSyncEnabled) {
             syncWithGoogleDrive(userInitiated = false)
         }
+    }
+
+    private fun performLaunchUpdateCheck() {
+        if (hasPerformedLaunchUpdateCheck) return
+        hasPerformedLaunchUpdateCheck = true
+        checkForUpdates(userInitiated = false)
+    }
+
+    fun checkForUpdates(userInitiated: Boolean = true) {
+        updateJob?.cancel()
+        if (userInitiated) {
+            updateDialogState = UpdateDialogState.Checking
+        }
+        updateJob = viewModelScope.launch {
+            when (val result = appUpdater.checkForUpdates()) {
+                is AppUpdater.CheckResult.UpdateAvailable -> {
+                    updateDialogState = UpdateDialogState.Available(result.release)
+                }
+                is AppUpdater.CheckResult.UpToDate -> {
+                    if (userInitiated) updateDialogState = UpdateDialogState.UpToDate
+                }
+                is AppUpdater.CheckResult.Failed -> {
+                    if (userInitiated) updateDialogState = UpdateDialogState.Error(result.message)
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: Context, release: AndroidReleaseInfo) {
+        val current = updateDialogState as? UpdateDialogState.Available
+        if (current?.isDownloading == true) return
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            updateDialogState = UpdateDialogState.Available(
+                release = release,
+                isDownloading = true,
+                progress = 0f,
+                statusMessage = "APK をダウンロードしています..."
+            )
+            runCatching {
+                appUpdater.downloadAndVerifyApk(context, release) { progress ->
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        val state = updateDialogState as? UpdateDialogState.Available
+                        if (state?.isDownloading == true) {
+                            updateDialogState = state.copy(
+                                progress = progress,
+                                statusMessage = "ダウンロード中... ${(progress * 100).toInt()}%"
+                            )
+                        }
+                    }
+                }
+            }.onSuccess { apkFile ->
+                installDownloadedApk(context, apkFile, release)
+            }.onFailure { err ->
+                updateDialogState = UpdateDialogState.Available(
+                    release = release,
+                    isDownloading = false,
+                    progress = 0f,
+                    statusMessage = "更新エラー: ${err.localizedMessage ?: "ダウンロードに失敗しました。"}"
+                )
+            }
+        }
+    }
+
+    fun installDownloadedApk(context: Context, apkFile: File, release: AndroidReleaseInfo) {
+        runCatching {
+            appUpdater.installApk(context, apkFile)
+        }.onSuccess { res ->
+            updateDialogState = when (res) {
+                ApkInstallLaunchResult.PermissionSettingsOpened -> UpdateDialogState.Available(
+                    release = release,
+                    downloadedApk = apkFile,
+                    statusMessage = "設定画面で「この提供元のアプリを許可」をオンにしてから、もう一度「インストール」を押してください。"
+                )
+                ApkInstallLaunchResult.LaunchedInstaller -> null
+            }
+        }.onFailure { err ->
+            updateDialogState = UpdateDialogState.Available(
+                release = release,
+                downloadedApk = apkFile,
+                statusMessage = "インストーラの起動に失敗しました: ${err.localizedMessage ?: "不明なエラー"}"
+            )
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        updateDialogState = null
     }
 
     fun syncWithGoogleDrive(

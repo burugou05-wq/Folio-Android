@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -99,6 +100,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import io.github.burugou05.folio.BuildConfig
 import io.github.burugou05.folio.model.Artwork
 import io.github.burugou05.folio.model.ArtworkSearchResult
 import io.github.burugou05.folio.model.SearchMode
@@ -252,6 +254,15 @@ fun LibraryScreen(
                                     onClick = {
                                         showOverflowMenu = false
                                         viewModel.reindexAllArtworks()
+                                    }
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("アップデートを確認 (v${BuildConfig.VERSION_NAME})") },
+                                    leadingIcon = { Icon(Icons.Outlined.SystemUpdate, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.checkForUpdates(userInitiated = true)
                                     }
                                 )
                             }

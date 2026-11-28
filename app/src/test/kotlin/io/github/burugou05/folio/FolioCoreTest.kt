@@ -1,5 +1,6 @@
 package io.github.burugou05.folio
 
+import io.github.burugou05.folio.data.AppUpdater
 import io.github.burugou05.folio.data.DriveFile
 import io.github.burugou05.folio.data.DriveRootStructure
 import io.github.burugou05.folio.data.GoogleDriveClient
@@ -20,6 +21,7 @@ import io.github.burugou05.folio.model.SourceLink
 import io.github.burugou05.folio.model.SyncState
 import io.github.burugou05.folio.model.WorkKind
 import io.github.burugou05.folio.model.newFolioUuid
+import io.github.burugou05.folio.ui.SuggestionUtils
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
@@ -169,6 +171,65 @@ class FolioCoreTest {
         val macRes3 = macEngine.sync(macRes2.artworks, macRes2.syncState, macStorage)
         assertEquals(1, macRes3.summary.deletedLocallyCount)
         assertTrue(macRes3.artworks.isEmpty())
+    }
+
+    @Test
+    fun suggestionUtilsFiltersBeyondTopEightAndPrioritizesPrefix() {
+        val candidates = listOf(
+            "風景", "背景", "女の子", "オリジナル", "創作", "夏", "海", "青",
+            "星降る夜", "青い夜空", "夜明け", "深夜"
+        )
+        assertEquals(
+            listOf("夜明け", "星降る夜", "青い夜空", "深夜"),
+            SuggestionUtils.filterSuggestions(candidates, query = "夜", limit = 8)
+        )
+        assertEquals("miku", SuggestionUtils.extractActiveQuery("rin, miku"))
+        assertEquals("len", SuggestionUtils.extractActiveQuery("rin、len"))
+        assertEquals("rin, ", SuggestionUtils.stripActiveQuery("rin, miku"))
+        assertEquals("", SuggestionUtils.stripActiveQuery("miku"))
+    }
+
+    @Test
+    fun appUpdaterParsesApkReleaseAndComparesVersions() {
+        val sampleJson = """
+            {
+              "tag_name": "v1.1.3",
+              "html_url": "https://github.com/burugou05-wq/Folio-Android/releases/tag/v1.1.3",
+              "draft": false,
+              "prerelease": false,
+              "body": "Release notes\nabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789  Folio-v1.1.3-android.apk",
+              "assets": [
+                {
+                  "name": "Folio-v1.1.3-macOS.dmg",
+                  "browser_download_url": "https://example.com/Folio-v1.1.3-macOS.dmg",
+                  "size": 100
+                },
+                {
+                  "name": "Folio-v1.1.3-android.apk",
+                  "browser_download_url": "https://example.com/Folio-v1.1.3-android.apk",
+                  "size": 2000
+                },
+                {
+                  "name": "SHA256SUMS.txt",
+                  "browser_download_url": "https://example.com/SHA256SUMS.txt",
+                  "size": 120
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val release = AppUpdater.parseLatestReleaseJson(sampleJson)
+        assertNotNull(release)
+        assertEquals("1.1.3", release!!.version)
+        assertEquals("Folio-v1.1.3-android.apk", release.apkFileName)
+        assertEquals("https://example.com/Folio-v1.1.3-android.apk", release.apkDownloadUrl)
+        assertEquals(
+            "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+            release.expectedSha256
+        )
+        assertTrue(AppUpdater.isVersionNewer("1.1.3", "1.1.2"))
+        assertFalse(AppUpdater.isVersionNewer("1.1.2", "1.1.2"))
+        assertFalse(AppUpdater.isVersionNewer("1.1.1", "1.1.2"))
     }
 }
 
