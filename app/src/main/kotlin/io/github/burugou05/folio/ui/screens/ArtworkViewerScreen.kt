@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,6 +58,8 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Collections
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Info
@@ -104,8 +107,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -113,6 +118,8 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import io.github.burugou05.folio.model.Artwork
+import io.github.burugou05.folio.model.ArtworkMediaKind
+import io.github.burugou05.folio.model.SidebarFilter
 import io.github.burugou05.folio.model.ViewerLayoutMode
 import io.github.burugou05.folio.model.WorkKind
 import io.github.burugou05.folio.ui.FolioViewModel
@@ -164,8 +171,8 @@ fun ArtworkViewerScreen(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
-    // Default to X-style horizontal pager; user can toggle vertical comic scroll anytime
-    var layoutMode by remember { mutableStateOf(ViewerLayoutMode.SINGLE_PAGE) }
+    // Persisted layout mode (matches macOS @AppStorage viewer layout mode)
+    val layoutMode = viewModel.viewerLayoutMode
     var showOverlayControls by remember { mutableStateOf(true) }
     var showInspectorSheet by remember { mutableStateOf(false) }
     var showTwoPaneInspector by remember { mutableStateOf(true) }
@@ -408,7 +415,7 @@ fun ArtworkViewerScreen(
                             } else {
                                 ViewerLayoutMode.SINGLE_PAGE
                             }
-                            layoutMode = nextMode
+                            viewModel.updateViewerLayoutMode(nextMode)
                             activeZoomScale = 1f
                             scope.launch {
                                 if (nextMode == ViewerLayoutMode.SINGLE_PAGE) {
@@ -848,6 +855,8 @@ private fun ArtworkInspectorContent(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
 
     var title by remember(artwork.id, artwork.title) { mutableStateOf(artwork.title) }
     var artist by remember(artwork.id, artwork.artist) { mutableStateOf(artwork.artist) }
@@ -870,6 +879,78 @@ private fun ArtworkInspectorContent(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Summary Pill Bar (matches macOS ArtworkDetailView)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = if (artwork.mediaKind == ArtworkMediaKind.MANGA) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                }
+            ) {
+                Text(
+                    text = artwork.mediaKind.displayName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (artwork.mediaKind == ArtworkMediaKind.MANGA) {
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = if (artwork.workKind == WorkKind.DERIVATIVE) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                }
+            ) {
+                Text(
+                    text = artwork.workKind.displayName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (artwork.workKind == WorkKind.DERIVATIVE) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+            if (artwork.workKind == WorkKind.DERIVATIVE && artwork.sourceSeries.isNotBlank()) {
+                Surface(
+                    onClick = { viewModel.navigateToFilter(SidebarFilter.Series(artwork.sourceSeries)) },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Outlined.Collections,
+                            contentDescription = null,
+                            modifier = Modifier.size(12.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = artwork.sourceSeries,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
         // Quick actions
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
@@ -901,20 +982,45 @@ private fun ArtworkInspectorContent(
                 itemsIndexed(artwork.pages, key = { _, p -> p.id }) { idx, page ->
                     val isSelected = idx == currentPageIndex
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        AsyncImage(
-                            model = viewModel.storage.fileFor(page),
-                            contentDescription = "ページ ${idx + 1}",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(width = 64.dp, height = 80.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(
-                                    width = if (isSelected) 2.dp else 0.5.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .clickable { onJumpToPage(idx) }
-                        )
+                        Box {
+                            AsyncImage(
+                                model = viewModel.storage.fileFor(page),
+                                contentDescription = "ページ ${idx + 1}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(width = 64.dp, height = 80.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(
+                                        width = if (isSelected) 2.dp else 0.5.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { onJumpToPage(idx) }
+                            )
+                            if (idx == 0) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(4.dp)
+                                ) {
+                                    Text(
+                                        text = "表紙",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (page.pixelWidth > 0 && page.pixelHeight > 0) {
+                            Text(
+                                text = "${page.pixelWidth}×${page.pixelHeight}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = { viewModel.movePage(artwork.id, idx, idx - 1) },
@@ -939,7 +1045,7 @@ private fun ArtworkInspectorContent(
                                         onClick = { viewModel.setCoverPage(artwork.id, page.id) },
                                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                                     ) {
-                                        Text("表紙", style = MaterialTheme.typography.labelSmall)
+                                        Text("表紙に設定", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                                 TextButton(
@@ -968,87 +1074,137 @@ private fun ArtworkInspectorContent(
             modifier = Modifier.fillMaxWidth()
         )
 
-        OutlinedTextField(
-            value = artist,
-            onValueChange = {
-                artist = it
-                isArtistQueryActive = true
-                viewModel.updateArtwork(artwork.copy(artist = it))
-            },
-            label = { Text("作者") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        SingleValueSuggestionsRow(
-            allNames = viewModel.allArtists.map { it.first },
-            query = if (isArtistQueryActive) artist else "",
-            currentValue = artist,
-            onSelect = { selected ->
-                artist = selected
-                isArtistQueryActive = false
-                viewModel.updateArtwork(artwork.copy(artist = selected))
-            }
-        )
-
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            WorkKind.entries.forEachIndexed { index, kind ->
-                SegmentedButton(
-                    selected = artwork.workKind == kind,
-                    onClick = { viewModel.updateArtwork(artwork.copy(workKind = kind)) },
-                    shape = SegmentedButtonDefaults.itemShape(index, WorkKind.entries.size)
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (artwork.artist.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
                 ) {
-                    Text(kind.displayName)
+                    TextButton(
+                        onClick = { viewModel.navigateToFilter(SidebarFilter.Artist(artwork.artist)) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("この作者で絞り込む", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = artist,
+                onValueChange = {
+                    artist = it
+                    isArtistQueryActive = true
+                    viewModel.updateArtwork(artwork.copy(artist = it))
+                },
+                label = { Text("作者") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            SingleValueSuggestionsRow(
+                allNames = viewModel.allArtists.map { it.first },
+                query = if (isArtistQueryActive) artist else "",
+                currentValue = artist,
+                onSelect = { selected ->
+                    artist = selected
+                    isArtistQueryActive = false
+                    viewModel.updateArtwork(artwork.copy(artist = selected))
+                }
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("種別", style = MaterialTheme.typography.labelLarge)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                ArtworkMediaKind.entries.forEachIndexed { index, kind ->
+                    SegmentedButton(
+                        selected = artwork.mediaKind == kind,
+                        onClick = { viewModel.setMediaKind(artwork.id, kind) },
+                        shape = SegmentedButtonDefaults.itemShape(index, ArtworkMediaKind.entries.size)
+                    ) {
+                        Text(kind.displayName)
+                    }
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("作品区分", style = MaterialTheme.typography.labelLarge)
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                WorkKind.entries.forEachIndexed { index, kind ->
+                    SegmentedButton(
+                        selected = artwork.workKind == kind,
+                        onClick = { viewModel.updateArtwork(artwork.copy(workKind = kind)) },
+                        shape = SegmentedButtonDefaults.itemShape(index, WorkKind.entries.size)
+                    ) {
+                        Text(kind.displayName)
+                    }
                 }
             }
         }
 
         if (artwork.workKind == WorkKind.DERIVATIVE) {
-            OutlinedTextField(
-                value = sourceSeries,
-                onValueChange = {
-                    sourceSeries = it
-                    isSeriesQueryActive = true
-                    viewModel.updateArtwork(artwork.copy(sourceSeries = it))
-                },
-                label = { Text("元作品") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            SingleValueSuggestionsRow(
-                allNames = viewModel.allSeries.map { it.first },
-                query = if (isSeriesQueryActive) sourceSeries else "",
-                currentValue = sourceSeries,
-                onSelect = { selected ->
-                    sourceSeries = selected
-                    isSeriesQueryActive = false
-                    viewModel.updateArtwork(artwork.copy(sourceSeries = selected))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (artwork.sourceSeries.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = { viewModel.navigateToFilter(SidebarFilter.Series(artwork.sourceSeries)) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        ) {
+                            Text("この元作品で絞り込む", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
-            )
+                OutlinedTextField(
+                    value = sourceSeries,
+                    onValueChange = {
+                        sourceSeries = it
+                        isSeriesQueryActive = true
+                        viewModel.updateArtwork(artwork.copy(sourceSeries = it))
+                    },
+                    label = { Text("元作品") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                SingleValueSuggestionsRow(
+                    allNames = viewModel.allSeries.map { it.first },
+                    query = if (isSeriesQueryActive) sourceSeries else "",
+                    currentValue = sourceSeries,
+                    onSelect = { selected ->
+                        sourceSeries = selected
+                        isSeriesQueryActive = false
+                        viewModel.updateArtwork(artwork.copy(sourceSeries = selected))
+                    }
+                )
+            }
         }
 
         ChipInputSection(
-            title = "キャラクター",
+            title = "キャラクター（タップで絞り込み）",
             items = artwork.characters,
             suggestions = viewModel.allCharacters.map { it.first },
             onAdd = { viewModel.addCharacter(artwork.id, it) },
-            onRemove = { viewModel.removeCharacter(artwork.id, it) }
+            onRemove = { viewModel.removeCharacter(artwork.id, it) },
+            onSelect = { character -> viewModel.navigateToFilter(SidebarFilter.Character(character)) }
         )
 
         ChipInputSection(
-            title = "タグ",
-            items = artwork.tags,
+            title = "タグ（タップで絞り込み）",
+            items = artwork.userVisibleTags,
             suggestions = viewModel.allTags.map { it.first },
             onAdd = { viewModel.addTag(artwork.id, it) },
-            onRemove = { viewModel.removeTag(artwork.id, it) }
+            onRemove = { viewModel.removeTag(artwork.id, it) },
+            onSelect = { tag -> viewModel.navigateToFilter(SidebarFilter.Tag(tag)) }
         )
 
         // Source links
-        Text("元リンク", style = MaterialTheme.typography.labelLarge)
+        Text("元リンク（pixiv / X など）", style = MaterialTheme.typography.labelLarge)
         artwork.sourceLinks.forEach { link ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 AssistChip(
                     onClick = {
@@ -1064,7 +1220,16 @@ private fun ArtworkInspectorContent(
                     leadingIcon = { Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(onClick = { viewModel.removeSourceLink(artwork.id, link.id) }) {
+                IconButton(
+                    onClick = { clipboard.setText(AnnotatedString(link.urlString)) },
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = "URLをコピー", modifier = Modifier.size(16.dp))
+                }
+                IconButton(
+                    onClick = { viewModel.removeSourceLink(artwork.id, link.id) },
+                    modifier = Modifier.size(34.dp)
+                ) {
                     Icon(Icons.Outlined.Close, contentDescription = "リンクを削除", modifier = Modifier.size(18.dp))
                 }
             }
@@ -1090,6 +1255,47 @@ private fun ArtworkInspectorContent(
                 enabled = newLinkUrl.isNotBlank()
             ) {
                 Text("追加")
+            }
+        }
+
+        // AI Visual Analysis section (matches macOS aiAnalysisSection)
+        val analysis = viewModel.analysisCache[artwork.id.uppercase()] ?: viewModel.analysisCache[artwork.id]
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("AI画像解析・色調", style = MaterialTheme.typography.labelLarge)
+            if (analysis != null) {
+                if (analysis.colorTags.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        analysis.colorTags.forEach { colorTag ->
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ) {
+                                Text(
+                                    text = colorTag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (analysis.labels.isNotEmpty()) {
+                    Text(
+                        text = "検出キーワード: ${analysis.labels.take(6).joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                Text(
+                    text = "解析インデックスを作成中です...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 

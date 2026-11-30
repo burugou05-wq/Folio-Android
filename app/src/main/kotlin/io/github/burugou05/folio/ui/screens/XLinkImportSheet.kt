@@ -7,12 +7,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.unit.dp
+import io.github.burugou05.folio.data.WebMediaDownloadException
 import io.github.burugou05.folio.data.XMediaDownloader
 import io.github.burugou05.folio.ui.FolioViewModel
 import kotlinx.coroutines.launch
@@ -52,6 +60,8 @@ fun XLinkImportSheet(
     var quickAdd by remember { mutableStateOf(false) }
     var isDownloading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var showLoginHintButton by remember { mutableStateOf(false) }
+    var isPixivLoginVisible by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -70,11 +80,18 @@ fun XLinkImportSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Xのリンクから作品を追加", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "X / pixiv のリンクから追加",
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f)
+                )
                 TextButton(
                     onClick = {
                         val clip = clipboard.getText()?.text.orEmpty().trim()
-                        if (clip.isNotEmpty()) inputText = clip
+                        if (clip.isNotEmpty()) {
+                            inputText = clip
+                            errorMsg = null
+                        }
                     }
                 ) {
                     Text("貼付")
@@ -82,7 +99,7 @@ fun XLinkImportSheet(
             }
 
             Text(
-                "x.com / twitter.com の投稿リンクまたは pbs.twimg.com の画像リンクを貼ると、オリジナル画質で取得して登録します。",
+                "X（Twitter）の投稿・画像リンク、または pixiv の作品リンクを貼ると、オリジナル画質で取得して登録します。複数枚の画像・漫画は自動で1作品にまとまります。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -91,7 +108,9 @@ fun XLinkImportSheet(
                 value = inputText,
                 onValueChange = { inputText = it },
                 label = { Text("URL") },
-                placeholder = { Text("https://x.com/username/status/...") },
+                placeholder = {
+                    Text("https://x.com/username/status/...\nhttps://www.pixiv.net/artworks/...")
+                },
                 minLines = 2,
                 maxLines = 4,
                 modifier = Modifier.fillMaxWidth()
@@ -110,6 +129,68 @@ fun XLinkImportSheet(
                 Switch(checked = quickAdd, onCheckedChange = { quickAdd = it })
             }
 
+            // Pixiv account status bar (matches macOS XLinkImportSheet)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (viewModel.isPixivSignedIn) {
+                            Icons.Outlined.CheckCircle
+                        } else {
+                            Icons.Outlined.AccountCircle
+                        },
+                        contentDescription = null,
+                        tint = if (viewModel.isPixivSignedIn) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (viewModel.isPixivSignedIn) {
+                                "pixiv 連携中（${viewModel.pixivAccountLabel}）"
+                            } else {
+                                "pixiv 未ログイン"
+                            },
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            text = if (viewModel.isPixivSignedIn) {
+                                "アカウント設定に応じた公開・R-18作品を取得できます"
+                            } else {
+                                "R-18・ログイン必須の pixiv 作品にはログインが必要です"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (viewModel.isPixivSignedIn) {
+                        TextButton(
+                            onClick = { viewModel.signOutFromPixiv() },
+                            enabled = !isDownloading
+                        ) {
+                            Text("ログアウト")
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { isPixivLoginVisible = true },
+                            enabled = !isDownloading
+                        ) {
+                            Text("ログイン")
+                        }
+                    }
+                }
+            }
+
             if (isDownloading) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -121,7 +202,18 @@ fun XLinkImportSheet(
             }
 
             errorMsg?.let { msg ->
-                Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    if (showLoginHintButton) {
+                        OutlinedButton(onClick = { isPixivLoginVisible = true }) {
+                            Text("pixiv にログインして再試行")
+                        }
+                    }
+                }
             }
 
             Row(
@@ -135,6 +227,7 @@ fun XLinkImportSheet(
                     onClick = {
                         isDownloading = true
                         errorMsg = null
+                        showLoginHintButton = false
                         scope.launch {
                             val result = viewModel.downloadFromX(inputText)
                             isDownloading = false
@@ -147,6 +240,7 @@ fun XLinkImportSheet(
                                 }
                                 onDismiss()
                             }.onFailure { err ->
+                                showLoginHintButton = (err as? WebMediaDownloadException)?.offersPixivLogin == true
                                 errorMsg = err.localizedMessage ?: "取得に失敗しました"
                             }
                         }
@@ -157,5 +251,16 @@ fun XLinkImportSheet(
                 }
             }
         }
+    }
+
+    if (isPixivLoginVisible) {
+        PixivLoginSheet(
+            viewModel = viewModel,
+            onSuccess = {
+                errorMsg = null
+                showLoginHintButton = false
+            },
+            onDismiss = { isPixivLoginVisible = false }
+        )
     }
 }

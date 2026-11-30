@@ -18,7 +18,12 @@ private val DarkColorScheme = darkColorScheme(
     secondary = NeutralSecondaryDark,
     background = NeutralSurfaceDark,
     surface = NeutralSurfaceDark,
-    surfaceVariant = NeutralSurfaceVariantDark
+    surfaceContainerLowest = NeutralSurfaceContainerLowestDark,
+    surfaceContainerLow = NeutralSurfaceContainerLowDark,
+    surfaceContainer = NeutralSurfaceContainerDark,
+    surfaceContainerHigh = NeutralSurfaceContainerHighDark,
+    surfaceVariant = NeutralSurfaceVariantDark,
+    outlineVariant = NeutralOutlineVariantDark
 )
 
 private val LightColorScheme = lightColorScheme(
@@ -29,7 +34,12 @@ private val LightColorScheme = lightColorScheme(
     secondary = NeutralSecondaryLight,
     background = NeutralSurfaceLight,
     surface = NeutralSurfaceLight,
-    surfaceVariant = NeutralSurfaceVariantLight
+    surfaceContainerLowest = NeutralSurfaceContainerLowestLight,
+    surfaceContainerLow = NeutralSurfaceContainerLowLight,
+    surfaceContainer = NeutralSurfaceContainerLight,
+    surfaceContainerHigh = NeutralSurfaceContainerHighLight,
+    surfaceVariant = NeutralSurfaceVariantLight,
+    outlineVariant = NeutralOutlineVariantLight
 )
 
 @Composable

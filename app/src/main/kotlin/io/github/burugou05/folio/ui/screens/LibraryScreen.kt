@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Star
@@ -105,7 +107,7 @@ import coil.compose.AsyncImage
 import io.github.burugou05.folio.BuildConfig
 import io.github.burugou05.folio.model.Artwork
 import io.github.burugou05.folio.model.ArtworkSearchResult
-import io.github.burugou05.folio.model.SearchMode
+import io.github.burugou05.folio.model.MediaKindFilter
 import io.github.burugou05.folio.model.SidebarFilter
 import io.github.burugou05.folio.model.SortOrder
 import io.github.burugou05.folio.model.WorkKind
@@ -128,6 +130,7 @@ fun LibraryScreen(
     var showAddMethodSheet by remember { mutableStateOf(false) }
     var contextTargetArtwork by remember { mutableStateOf<Artwork?>(null) }
     var deleteConfirmArtwork by remember { mutableStateOf<Artwork?>(null) }
+    var appendPageTargetId by remember { mutableStateOf<String?>(null) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 50)
@@ -138,7 +141,17 @@ fun LibraryScreen(
         }
     }
 
-            ModalNavigationDrawer(
+    val appendPageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
+    ) { uris ->
+        val targetId = appendPageTargetId
+        appendPageTargetId = null
+        if (targetId != null && uris.isNotEmpty()) {
+            viewModel.appendPagesFromUris(targetId, uris)
+        }
+    }
+
+    ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
             LibraryDrawerContent(
@@ -150,6 +163,10 @@ fun LibraryScreen(
                 onOpenSyncSettings = {
                     scope.launch { drawerState.close() }
                     viewModel.isSyncSheetVisible = true
+                },
+                onOpenHelp = {
+                    scope.launch { drawerState.close() }
+                    viewModel.isHelpSheetVisible = true
                 }
             )
         }
@@ -268,6 +285,14 @@ fun LibraryScreen(
                                         viewModel.checkForUpdates(userInitiated = true)
                                     }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("ヘルプ・ガイド...") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Outlined.HelpOutline, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.isHelpSheetVisible = true
+                                    }
+                                )
                             }
                         }
                     }
@@ -284,16 +309,16 @@ fun LibraryScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                SearchAndModeBar(
+                UnifiedSearchAndFilterBar(
                     searchText = viewModel.searchText,
-                    searchMode = viewModel.searchMode,
+                    mediaKindFilter = viewModel.selectedMediaKindFilter,
                     onSearchTextChange = { viewModel.searchText = it },
-                    onSearchModeChange = { viewModel.searchMode = it }
+                    onMediaKindFilterChange = { viewModel.selectedMediaKindFilter = it }
                 )
 
                 viewModel.similarityAnchorArtwork?.let { anchor ->
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -336,7 +361,6 @@ fun LibraryScreen(
                     }
                     results.isEmpty() -> {
                         EmptySearchState(
-                            searchMode = viewModel.searchMode,
                             hasQuery = viewModel.searchText.isNotBlank(),
                             onClear = { viewModel.searchText = "" },
                             modifier = Modifier.weight(1f)
@@ -371,7 +395,7 @@ fun LibraryScreen(
 
                 // Compact status bar
                 Surface(
-                    tonalElevation = 1.dp,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -387,8 +411,13 @@ fun LibraryScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (viewModel.isIndexingInBackground) {
+                            val progressSuffix = if (viewModel.indexingTotal > 0) {
+                                " (${viewModel.indexingCompleted}/${viewModel.indexingTotal})"
+                            } else {
+                                "..."
+                            }
                             Text(
-                                "AI検索インデックス作成中...",
+                                "AI検索インデックスを作成中$progressSuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -430,8 +459,8 @@ fun LibraryScreen(
                     })
                 )
                 ListItem(
-                    headlineContent = { Text("Xのリンクから追加") },
-                    supportingContent = { Text("投稿URL・画像URLからオリジナル画質で取得") },
+                    headlineContent = { Text("X / pixiv のリンクから追加") },
+                    supportingContent = { Text("投稿・作品リンクや画像URLからオリジナル画質で取得") },
                     leadingContent = { Icon(Icons.Outlined.Link, contentDescription = null) },
                     modifier = Modifier.combinedClickable(onClick = {
                         showAddMethodSheet = false
@@ -489,6 +518,17 @@ fun LibraryScreen(
                     )
                 }
                 ListItem(
+                    headlineContent = { Text("画像ページを追加...") },
+                    leadingContent = { Icon(Icons.Outlined.AddPhotoAlternate, contentDescription = null) },
+                    modifier = Modifier.combinedClickable(onClick = {
+                        appendPageTargetId = artwork.id
+                        contextTargetArtwork = null
+                        appendPageLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    })
+                )
+                ListItem(
                     headlineContent = { Text("作品を削除", color = MaterialTheme.colorScheme.error) },
                     leadingContent = {
                         Icon(
@@ -529,11 +569,11 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun SearchAndModeBar(
+private fun UnifiedSearchAndFilterBar(
     searchText: String,
-    searchMode: SearchMode,
+    mediaKindFilter: MediaKindFilter,
     onSearchTextChange: (String) -> Unit,
-    onSearchModeChange: (SearchMode) -> Unit
+    onMediaKindFilterChange: (MediaKindFilter) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -546,11 +586,7 @@ private fun SearchAndModeBar(
             onValueChange = onSearchTextChange,
             placeholder = {
                 Text(
-                    if (searchMode == SearchMode.AI) {
-                        "AI検索（例: 夜空、青い髪、猫、モノクロ）"
-                    } else {
-                        "タイトル・作者・元作品・タグで検索"
-                    },
+                    "作品・作者・タグ・色や雰囲気（例: 夜空、パステル）で検索",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -569,13 +605,13 @@ private fun SearchAndModeBar(
         )
 
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            SearchMode.entries.forEachIndexed { index, mode ->
+            MediaKindFilter.entries.forEachIndexed { index, kind ->
                 SegmentedButton(
-                    selected = searchMode == mode,
-                    onClick = { onSearchModeChange(mode) },
-                    shape = SegmentedButtonDefaults.itemShape(index, SearchMode.entries.size)
+                    selected = mediaKindFilter == kind,
+                    onClick = { onMediaKindFilterChange(kind) },
+                    shape = SegmentedButtonDefaults.itemShape(index, MediaKindFilter.entries.size)
                 ) {
-                    Text(mode.title)
+                    Text(kind.title)
                 }
             }
         }
@@ -721,7 +757,8 @@ private fun ArtworkGridCard(
 private fun LibraryDrawerContent(
     viewModel: FolioViewModel,
     onSelectFilter: (SidebarFilter) -> Unit,
-    onOpenSyncSettings: () -> Unit
+    onOpenSyncSettings: () -> Unit,
+    onOpenHelp: () -> Unit
 ) {
     var seriesExpanded by remember { mutableStateOf(true) }
     var charactersExpanded by remember { mutableStateOf(true) }
@@ -816,6 +853,12 @@ private fun LibraryDrawerContent(
                 selected = false,
                 onClick = onOpenSyncSettings
             )
+            NavigationDrawerItem(
+                label = { Text("ヘルプ・ガイド", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                icon = { Icon(Icons.AutoMirrored.Outlined.HelpOutline, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                selected = false,
+                onClick = onOpenHelp
+            )
         }
     }
 }
@@ -905,7 +948,7 @@ private fun EmptyLibraryState(
         Text("作品がありません", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
         Text(
-            "端末の画像や X のリンクからイラストを登録できます。複数枚の画像を 1 つの作品としてまとめることも可能です。",
+            "端末の画像や X / pixiv のリンクからイラスト・漫画を登録できます。複数枚の画像を 1 つの作品としてまとめることも可能です。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -915,7 +958,7 @@ private fun EmptyLibraryState(
                 Text("画像を追加")
             }
             OutlinedButton(onClick = onAddXLink) {
-                Text("Xのリンクから追加")
+                Text("X / pixiv リンクから追加")
             }
         }
     }
@@ -923,7 +966,6 @@ private fun EmptyLibraryState(
 
 @Composable
 private fun EmptySearchState(
-    searchMode: SearchMode,
     hasQuery: Boolean,
     onClear: () -> Unit,
     modifier: Modifier = Modifier
@@ -945,11 +987,7 @@ private fun EmptySearchState(
         Text("一致する作品がありません", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
         Text(
-            if (searchMode == SearchMode.AI) {
-                "AI検索のキーワードを変えるか、文字検索に切り替えてお試しください。"
-            } else {
-                "検索条件やフィルタを変更してお試しください。"
-            },
+            "検索条件や種別（すべて / イラスト / 漫画）・フィルタを変更してお試しください。",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

@@ -7,11 +7,14 @@ import io.github.burugou05.folio.data.GoogleDriveClient
 import io.github.burugou05.folio.data.GoogleDriveTransport
 import io.github.burugou05.folio.data.LibraryStorage
 import io.github.burugou05.folio.data.LibrarySyncEngine
+import io.github.burugou05.folio.data.PixivAuthService
 import io.github.burugou05.folio.data.SemanticSearchEngine
 import io.github.burugou05.folio.data.SyncErrorFormatter
+import io.github.burugou05.folio.data.VisualAnalysisCacheStore
 import io.github.burugou05.folio.data.XLinkKind
 import io.github.burugou05.folio.data.XMediaDownloader
 import io.github.burugou05.folio.model.Artwork
+import io.github.burugou05.folio.model.ArtworkMediaKind
 import io.github.burugou05.folio.model.ArtworkPage
 import io.github.burugou05.folio.model.FolioDateUtils
 import io.github.burugou05.folio.model.FolioJson
@@ -29,6 +32,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -265,6 +269,174 @@ class FolioCoreTest {
 
         val quota = IllegalStateException("Google Drive API error (HTTP 403): storageQuotaExceeded")
         assertTrue(SyncErrorFormatter.format(quota).contains("空き容量が不足"))
+
+        val eof = java.io.EOFException("unexpected end of stream")
+        assertTrue(SyncErrorFormatter.format(eof).contains("途中で切断されました"))
+    }
+
+    @Test
+    fun artworkMediaKindUsesReservedCompatibilityTags() {
+        val base = Artwork(title = "テスト", tags = listOf("青", "風景"))
+        assertEquals(ArtworkMediaKind.ILLUSTRATION, base.mediaKind)
+        assertEquals(listOf("青", "風景"), base.userVisibleTags)
+
+        val manga = base.withMediaKind(ArtworkMediaKind.MANGA)
+        assertEquals(ArtworkMediaKind.MANGA, manga.mediaKind)
+        assertTrue("漫画" in manga.tags)
+        assertEquals(listOf("青", "風景"), manga.userVisibleTags)
+
+        val backToIllust = manga.withMediaKind(ArtworkMediaKind.ILLUSTRATION)
+        assertEquals(ArtworkMediaKind.ILLUSTRATION, backToIllust.mediaKind)
+        assertFalse("漫画" in backToIllust.tags)
+        assertTrue("イラスト" in backToIllust.tags)
+        assertEquals(listOf("青", "風景"), backToIllust.userVisibleTags)
+    }
+
+    @Test
+    fun xMediaDownloaderParsesPixivLinksAndJson() {
+        val art1 = XMediaDownloader.classify("https://www.pixiv.net/artworks/12345678")
+        assertEquals(XLinkKind.PixivArtwork("12345678", "https://www.pixiv.net/artworks/12345678"), art1)
+
+        val art2 = XMediaDownloader.classify("https://www.pixiv.net/member_illust.php?mode=medium&illust_id=98765")
+        assertEquals(XLinkKind.PixivArtwork("98765", "https://www.pixiv.net/artworks/98765"), art2)
+
+        val direct = XMediaDownloader.classify("https://i.pximg.net/img-original/img/2026/11/28/00/00/00/12345678_p0.png")
+        assertTrue(direct is XLinkKind.PixivDirectMedia)
+
+        val illustJson = """
+            {
+              "error": false,
+              "body": {
+                "illustType": 1,
+                "title": "星空コミック",
+                "userName": "作者A",
+                "description": "テスト<br />説明 &amp; メモ",
+                "pageCount": 3,
+                "urls": {
+                  "original": "https://i.pximg.net/img-original/img/123_p0.png",
+                  "regular": "https://i.pximg.net/img-master/img/123_p0.jpg"
+                },
+                "tags": {
+                  "tags": [
+                    {"tag": "オリジナル"},
+                    {"tag": "R-18"},
+                    {"tag": "星空"},
+                    {"tag": "漫画"}
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val parsed = XMediaDownloader.parsePixivIllustJson(
+            illustJson,
+            "123",
+            "https://www.pixiv.net/artworks/123"
+        )
+        assertNotNull(parsed)
+        assertEquals("星空コミック", parsed!!.suggestedTitle)
+        assertEquals("作者A", parsed.artist)
+        assertEquals(WorkKind.ORIGINAL, parsed.suggestedWorkKind)
+        assertEquals(ArtworkMediaKind.MANGA, parsed.suggestedMediaKind)
+        assertEquals(listOf("星空"), parsed.suggestedTags)
+        assertEquals("テスト\n説明 & メモ", parsed.note)
+        assertFalse(parsed.isRestricted)
+
+        val pagesJson = """
+            {
+              "error": false,
+              "body": [
+                {"urls": {"original": "https://i.pximg.net/p0.png"}},
+                {"urls": {"original": "https://i.pximg.net/p1.png"}}
+              ]
+            }
+        """.trimIndent()
+        val pages = XMediaDownloader.parsePixivPagesJson(pagesJson)
+        assertEquals(2, pages.size)
+        assertEquals("https://i.pximg.net/p1.png", pages[1].first())
+    }
+
+    @Test
+    fun pixivAuthServiceNormalizesSessionAndStripsCloudflareCookies() {
+        assertEquals("12345_abcdef", PixivAuthService.normalizePhpSessionId("PHPSESSID=12345_abcdef; path=/"))
+        assertTrue(PixivAuthService.isAuthenticatedSessionId("12345_abcdef"))
+        assertFalse(PixivAuthService.isAuthenticatedSessionId("guest_session"))
+        assertEquals("12345", PixivAuthService.extractUserId("12345_abcdef"))
+
+        val cleaned = PixivAuthService.stripEphemeralCloudflareCookies(
+            "__cf_bm=tmp1; PHPSESSID=12345_abcdef; cf_clearance=tmp2; device_token=xyz"
+        )
+        assertEquals("PHPSESSID=12345_abcdef; device_token=xyz", cleaned)
+    }
+
+    @Test
+    fun unifiedSearchCombinesTextPriorityAiToneAndShortWordGuard() {
+        val engine = SemanticSearchEngine()
+        val uminoId = newFolioUuid()
+        val oceanId = newFolioUuid()
+        val pastelId = newFolioUuid()
+
+        val umino = Artwork(id = uminoId, title = "ポートレート", artist = "海野")
+        val ocean = Artwork(id = oceanId, title = "夏の風景", artist = "作者B")
+        val pastel = Artwork(id = pastelId, title = "朝の光", artist = "作者C")
+
+        val cache = mapOf(
+            uminoId to LocalVisualAnalysis(labels = listOf("person"), colorTags = listOf("赤"), averageBrightness = 0.5, averageSaturation = 0.5),
+            oceanId to LocalVisualAnalysis(labels = listOf("sea", "sky"), colorTags = listOf("青", "水色"), averageBrightness = 0.65, averageSaturation = 0.6),
+            pastelId to LocalVisualAnalysis(labels = listOf("flower"), colorTags = listOf("桃", "淡い"), averageBrightness = 0.78, averageSaturation = 0.22)
+        )
+
+        // Short-word guard: searching "海野" should prioritize exact artist match and NOT falsely trigger "海" -> "水色/青" on other artworks
+        val uminoResults = engine.unifiedSearch("海野", listOf(umino, ocean, pastel), cache)
+        assertEquals(uminoId, uminoResults.first().artwork.id)
+        assertFalse(uminoResults.any { it.artwork.id == oceanId })
+
+        // Tone/pastel search hits pastel artwork via bridge + brightness/saturation heuristic
+        val pastelResults = engine.unifiedSearch("パステル", listOf(umino, ocean, pastel), cache)
+        assertEquals(pastelId, pastelResults.first().artwork.id)
+    }
+
+    @Test
+    fun featureVectorBinaryBlobRoundTrips() {
+        val vector = listOf(0.125f, -0.5f, 1.0f, 0.00390625f)
+        val encoded = VisualAnalysisCacheStore.encodeFeatureVector(vector)
+        assertNotNull(encoded)
+        val decoded = VisualAnalysisCacheStore.decodeFeatureVector(encoded)
+        assertEquals(vector.size, decoded.size)
+        for (i in vector.indices) {
+            assertEquals(vector[i], decoded[i], 1e-6f)
+        }
+    }
+
+    @Test
+    fun googleDriveClientRetriesOnTransient503AndSucceeds() = runBlocking {
+        var callCount = 0
+        val mockClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                callCount++
+                if (callCount < 2) {
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(503)
+                        .message("Service Unavailable")
+                        .body("unavailable".toResponseBody(null))
+                        .build()
+                } else {
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{"files":[]}""".toResponseBody(null))
+                        .build()
+                }
+            }
+            .build()
+
+        val client = GoogleDriveClient(client = mockClient) { "test-token" }
+        val files = client.listFolioFiles()
+        assertTrue(files.isEmpty())
+        assertEquals(2, callCount)
     }
 }
 

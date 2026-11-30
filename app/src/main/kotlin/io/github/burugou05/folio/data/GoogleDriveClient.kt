@@ -4,6 +4,7 @@ import io.github.burugou05.folio.model.FolioJson
 import io.github.burugou05.folio.model.PortableArtwork
 import io.github.burugou05.folio.model.SyncManifest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -12,7 +13,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URLEncoder
+import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -315,34 +324,66 @@ class GoogleDriveClient(
     ): ByteArray {
         val token = tokenProvider()
         return withContext(Dispatchers.IO) {
-            val builder = Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer $token")
-            when (method) {
-                "GET" -> builder.get()
-                "POST" -> builder.post((body ?: ByteArray(0)).toRequestBody(contentType?.toMediaType()))
-                "PATCH" -> builder.patch((body ?: ByteArray(0)).toRequestBody(contentType?.toMediaType()))
-                else -> error("Unsupported method $method")
-            }
-            client.newCall(builder.build()).execute().use { resp ->
-                val bytes = resp.body?.bytes() ?: ByteArray(0)
-                if (resp.code == 401) {
-                    error("Google Drive の認証が期限切れか無効です。再サインインしてください。")
+            val maxAttempts = 3
+            var lastError: Throwable? = null
+
+            for (attempt in 1..maxAttempts) {
+                val builder = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $token")
+                when (method) {
+                    "GET" -> builder.get()
+                    "POST" -> builder.post((body ?: ByteArray(0)).toRequestBody(contentType?.toMediaType()))
+                    "PATCH" -> builder.patch((body ?: ByteArray(0)).toRequestBody(contentType?.toMediaType()))
+                    else -> error("Unsupported method $method")
                 }
-                if (!resp.isSuccessful) {
-                    val detail = bytes.toString(Charsets.UTF_8)
-                    val lower = detail.lowercase()
-                    when {
-                        "storagequotaexceeded" in lower ->
-                            error("Google ドライブの空き容量が不足しています。")
-                        resp.code == 429 || "ratelimitexceeded" in lower ->
-                            error("Google Drive へのアクセスが集中しています。少し待ってから再試行してください。")
-                        else ->
-                            error("Google Drive との通信エラー (HTTP ${resp.code}): $detail")
+
+                try {
+                    client.newCall(builder.build()).execute().use { resp ->
+                        val bytes = resp.body?.bytes() ?: ByteArray(0)
+                        if (resp.code == 401) {
+                            error("Google Drive の認証が期限切れか無効です。再サインインしてください。")
+                        }
+                        if ((resp.code == 429 || resp.code in 500..504) && attempt < maxAttempts) {
+                            client.connectionPool.evictAll()
+                            delay(attempt * 500L)
+                            continue
+                        }
+                        if (!resp.isSuccessful) {
+                            val detail = bytes.toString(Charsets.UTF_8)
+                            val lower = detail.lowercase()
+                            when {
+                                "storagequotaexceeded" in lower ->
+                                    error("Google ドライブの空き容量が不足しています。")
+                                resp.code == 429 || "ratelimitexceeded" in lower || "userratelimitexceeded" in lower ->
+                                    error("Google Drive へのアクセスが集中しています。少し待ってから再試行してください。")
+                                else ->
+                                    error("Google Drive との通信エラー (HTTP ${resp.code}): $detail")
+                            }
+                        }
+                        return@withContext bytes
                     }
+                } catch (e: IOException) {
+                    if (isTransientNetworkException(e) && attempt < maxAttempts) {
+                        lastError = e
+                        client.connectionPool.evictAll()
+                        delay(attempt * 400L)
+                        continue
+                    }
+                    throw e
                 }
-                bytes
             }
+
+            throw lastError ?: IllegalStateException("Google Drive からの応答を取得できませんでした。")
         }
     }
+
+    private fun isTransientNetworkException(e: IOException): Boolean =
+        e is SocketTimeoutException ||
+            e is InterruptedIOException ||
+            e is ConnectException ||
+            e is UnknownHostException ||
+            e is EOFException ||
+            e is ProtocolException ||
+            e is SocketException
 }

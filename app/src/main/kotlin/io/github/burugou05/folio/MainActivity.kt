@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import io.github.burugou05.folio.ui.FolioViewModel
 import io.github.burugou05.folio.ui.screens.ArtworkViewerScreen
 import io.github.burugou05.folio.ui.screens.GoogleSyncSheet
+import io.github.burugou05.folio.ui.screens.HelpSheet
 import io.github.burugou05.folio.ui.screens.ImportArtworkSheet
 import io.github.burugou05.folio.ui.screens.LibraryScreen
 import io.github.burugou05.folio.ui.screens.UpdateDialog
@@ -57,6 +58,7 @@ class MainActivity : ComponentActivity() {
                         mutableStateOf(
                             listOf(
                                 viewModel.selectedFilter,
+                                viewModel.selectedMediaKindFilter,
                                 viewModel.searchText,
                                 viewModel.searchMode,
                                 viewModel.sortOrder,
@@ -77,6 +79,7 @@ class MainActivity : ComponentActivity() {
 
                     LaunchedEffect(
                         viewModel.selectedFilter,
+                        viewModel.selectedMediaKindFilter,
                         viewModel.searchText,
                         viewModel.searchMode,
                         viewModel.sortOrder,
@@ -84,6 +87,7 @@ class MainActivity : ComponentActivity() {
                     ) {
                         val currentKey = listOf(
                             viewModel.selectedFilter,
+                            viewModel.selectedMediaKindFilter,
                             viewModel.searchText,
                             viewModel.searchMode,
                             viewModel.sortOrder,
@@ -148,6 +152,13 @@ class MainActivity : ComponentActivity() {
                         GoogleSyncSheet(
                             viewModel = viewModel,
                             onDismiss = { viewModel.isSyncSheetVisible = false }
+                        )
+                    }
+
+                    if (viewModel.isHelpSheetVisible) {
+                        HelpSheet(
+                            viewModel = viewModel,
+                            onDismiss = { viewModel.isHelpSheetVisible = false }
                         )
                     }
 

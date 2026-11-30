@@ -1,21 +1,30 @@
 package io.github.burugou05.folio.ui.screens
 
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -32,6 +41,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -46,10 +56,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import io.github.burugou05.folio.model.ArtworkMediaKind
 import io.github.burugou05.folio.model.WorkKind
 import io.github.burugou05.folio.ui.FolioViewModel
 import io.github.burugou05.folio.ui.PendingImportPayload
 import io.github.burugou05.folio.ui.SuggestionUtils
+import java.io.File
+
+private sealed interface ImportMediaItem {
+    val model: Any
+    data class UriItem(val uri: Uri) : ImportMediaItem { override val model: Any get() = uri }
+    data class FileItem(val file: File) : ImportMediaItem { override val model: Any get() = file }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -60,18 +78,42 @@ fun ImportArtworkSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    var items by remember(payload) {
+        mutableStateOf(
+            payload.uris.map { ImportMediaItem.UriItem(it) } +
+                payload.files.map { ImportMediaItem.FileItem(it) }
+        )
+    }
     var importAsSingle by remember(payload) { mutableStateOf(true) }
     var title by remember(payload) { mutableStateOf(payload.suggestedTitle) }
     var artist by remember(payload) { mutableStateOf(payload.suggestedArtist) }
     var isArtistQueryActive by remember(payload) { mutableStateOf(false) }
-    var workKind by remember(payload) { mutableStateOf(WorkKind.ORIGINAL) }
+    var userEditedMediaKind by remember(payload) { mutableStateOf(false) }
+    var mediaKind by remember(payload) {
+        mutableStateOf(
+            payload.suggestedMediaKind
+                ?: if (payload.totalCount > 1) ArtworkMediaKind.MANGA else ArtworkMediaKind.ILLUSTRATION
+        )
+    }
+    var workKind by remember(payload) { mutableStateOf(payload.suggestedWorkKind ?: WorkKind.ORIGINAL) }
     var sourceSeries by remember(payload) { mutableStateOf("") }
     var isSeriesQueryActive by remember(payload) { mutableStateOf(false) }
     var characters by remember(payload) { mutableStateOf(emptyList<String>()) }
-    var tags by remember(payload) { mutableStateOf(emptyList<String>()) }
+    var tags by remember(payload) {
+        mutableStateOf(payload.suggestedTags.filterNot { it in ArtworkMediaKind.reservedTagNames })
+    }
     var sourceUrl by remember(payload) { mutableStateOf(payload.suggestedSourceUrl) }
     var sourceLabel by remember(payload) { mutableStateOf(payload.suggestedSourceLabel) }
     var note by remember(payload) { mutableStateOf(payload.suggestedNote) }
+
+    fun moveItem(index: Int, delta: Int) {
+        val target = index + delta
+        if (index !in items.indices || target !in items.indices) return
+        val mutable = items.toMutableList()
+        val moved = mutable.removeAt(index)
+        mutable.add(target, moved)
+        items = mutable
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -92,7 +134,7 @@ fun ImportArtworkSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "作品を追加 (${payload.totalCount}枚)",
+                    text = "作品を追加 (${items.size}枚)",
                     style = MaterialTheme.typography.titleLarge
                 )
                 TextButton(onClick = onDismiss) {
@@ -100,49 +142,135 @@ fun ImportArtworkSheet(
                 }
             }
 
-            // Selected image preview strip
+            // Reorderable / removable image preview strip (parity with macOS ImportArtworkSheet)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                payload.uris.forEach { uri ->
-                    AsyncImage(
-                        model = uri,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                    )
-                }
-                payload.files.forEach { file ->
-                    AsyncImage(
-                        model = file,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                    )
+                items.forEachIndexed { index, item ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(width = 76.dp, height = 94.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        ) {
+                            AsyncImage(
+                                model = item.model,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(4.dp)
+                            ) {
+                                Text(
+                                    text = "${index + 1}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            IconButton(
+                                onClick = { moveItem(index, -1) },
+                                enabled = index > 0,
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
+                                    contentDescription = "前へ",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    if (items.size > 1) {
+                                        items = items.filterIndexed { i, _ -> i != index }
+                                    }
+                                },
+                                enabled = items.size > 1,
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = "除外",
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { moveItem(index, 1) },
+                                enabled = index < items.lastIndex,
+                                modifier = Modifier.size(24.dp)
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                                    contentDescription = "次へ",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
-            if (payload.totalCount > 1) {
+            if (items.size > 1) {
                 Column {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                importAsSingle = true
+                                if (!userEditedMediaKind) {
+                                    mediaKind = payload.suggestedMediaKind ?: ArtworkMediaKind.MANGA
+                                }
+                            }
                     ) {
-                        RadioButton(selected = importAsSingle, onClick = { importAsSingle = true })
+                        RadioButton(
+                            selected = importAsSingle,
+                            onClick = {
+                                importAsSingle = true
+                                if (!userEditedMediaKind) {
+                                    mediaKind = payload.suggestedMediaKind ?: ArtworkMediaKind.MANGA
+                                }
+                            }
+                        )
                         Text("1つの作品としてまとめる（複数枚）", style = MaterialTheme.typography.bodyMedium)
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                importAsSingle = false
+                                if (!userEditedMediaKind) {
+                                    mediaKind = payload.suggestedMediaKind ?: ArtworkMediaKind.ILLUSTRATION
+                                }
+                            }
                     ) {
-                        RadioButton(selected = !importAsSingle, onClick = { importAsSingle = false })
+                        RadioButton(
+                            selected = !importAsSingle,
+                            onClick = {
+                                importAsSingle = false
+                                if (!userEditedMediaKind) {
+                                    mediaKind = payload.suggestedMediaKind ?: ArtworkMediaKind.ILLUSTRATION
+                                }
+                            }
+                        )
                         Text("1枚ずつ別の作品として登録", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
@@ -150,7 +278,7 @@ fun ImportArtworkSheet(
 
             HorizontalDivider()
 
-            if (importAsSingle || payload.totalCount <= 1) {
+            if (importAsSingle || items.size <= 1) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
@@ -180,14 +308,35 @@ fun ImportArtworkSheet(
                 }
             )
 
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                WorkKind.entries.forEachIndexed { index, kind ->
-                    SegmentedButton(
-                        selected = workKind == kind,
-                        onClick = { workKind = kind },
-                        shape = SegmentedButtonDefaults.itemShape(index, WorkKind.entries.size)
-                    ) {
-                        Text(kind.displayName)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("種別", style = MaterialTheme.typography.labelLarge)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    ArtworkMediaKind.entries.forEachIndexed { index, kind ->
+                        SegmentedButton(
+                            selected = mediaKind == kind,
+                            onClick = {
+                                mediaKind = kind
+                                userEditedMediaKind = true
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index, ArtworkMediaKind.entries.size)
+                        ) {
+                            Text(kind.displayName)
+                        }
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("区分", style = MaterialTheme.typography.labelLarge)
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    WorkKind.entries.forEachIndexed { index, kind ->
+                        SegmentedButton(
+                            selected = workKind == kind,
+                            onClick = { workKind = kind },
+                            shape = SegmentedButtonDefaults.itemShape(index, WorkKind.entries.size)
+                        ) {
+                            Text(kind.displayName)
+                        }
                     }
                 }
             }
@@ -226,7 +375,19 @@ fun ImportArtworkSheet(
                 title = "タグ",
                 items = tags,
                 suggestions = viewModel.allTags.map { it.first },
-                onAdd = { item -> if (item !in tags) tags = tags + item },
+                onAdd = { item ->
+                    when (item) {
+                        ArtworkMediaKind.MANGA.tagName -> {
+                            mediaKind = ArtworkMediaKind.MANGA
+                            userEditedMediaKind = true
+                        }
+                        ArtworkMediaKind.ILLUSTRATION.tagName -> {
+                            mediaKind = ArtworkMediaKind.ILLUSTRATION
+                            userEditedMediaKind = true
+                        }
+                        else -> if (item !in tags) tags = tags + item
+                    }
+                },
                 onRemove = { item -> tags = tags - item }
             )
 
@@ -245,7 +406,7 @@ fun ImportArtworkSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (importAsSingle || payload.totalCount <= 1) {
+            if (importAsSingle || items.size <= 1) {
                 OutlinedTextField(
                     value = note,
                     onValueChange = { note = it },
@@ -260,11 +421,16 @@ fun ImportArtworkSheet(
 
             Button(
                 onClick = {
+                    val finalPayload = payload.copy(
+                        uris = items.filterIsInstance<ImportMediaItem.UriItem>().map { it.uri },
+                        files = items.filterIsInstance<ImportMediaItem.FileItem>().map { it.file }
+                    )
                     viewModel.createArtwork(
-                        payload = payload,
+                        payload = finalPayload,
                         title = title,
                         artist = artist,
                         workKind = workKind,
+                        mediaKind = mediaKind,
                         sourceSeries = sourceSeries,
                         characters = characters,
                         tags = tags,
@@ -274,9 +440,10 @@ fun ImportArtworkSheet(
                         importAsSingle = importAsSingle
                     )
                 },
+                enabled = items.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("ライブラリに追加")
+                Text(if (importAsSingle || items.size <= 1) "ライブラリに追加" else "${items.size} 件を追加")
             }
         }
     }
@@ -314,7 +481,8 @@ fun ChipInputSection(
     items: List<String>,
     suggestions: List<String>,
     onAdd: (String) -> Unit,
-    onRemove: (String) -> Unit
+    onRemove: (String) -> Unit,
+    onSelect: ((String) -> Unit)? = null
 ) {
     var draft by remember { mutableStateOf("") }
 
@@ -348,13 +516,21 @@ fun ChipInputSection(
                 items.forEach { item ->
                     InputChip(
                         selected = true,
-                        onClick = { onRemove(item) },
+                        onClick = {
+                            if (onSelect != null) {
+                                onSelect(item)
+                            } else {
+                                onRemove(item)
+                            }
+                        },
                         label = { Text(item) },
                         trailingIcon = {
                             Icon(
                                 imageVector = Icons.Outlined.Close,
                                 contentDescription = "削除",
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .clickable { onRemove(item) }
                             )
                         }
                     )

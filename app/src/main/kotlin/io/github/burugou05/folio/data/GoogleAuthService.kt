@@ -18,9 +18,14 @@ import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedReader
+import java.io.EOFException
+import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
+import java.net.ProtocolException
 import java.net.ServerSocket
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -318,32 +323,52 @@ class GoogleAuthService(
     }
 
     private fun postToken(body: FormBody): GoogleAuthTokens {
-        val req = Request.Builder()
-            .url("https://oauth2.googleapis.com/token")
-            .post(body)
-            .build()
-        httpClient.newCall(req).execute().use { resp ->
-            val text = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                val err = runCatching { json.decodeFromString<OAuthErrorResponse>(text) }.getOrNull()
-                val detail = when (err?.error?.lowercase()) {
-                    "invalid_grant" -> "認証トークンの有効期限が切れているか、取り消されています。再サインインしてください"
-                    "access_denied" -> "アクセスが拒否されました"
-                    "invalid_client", "unauthorized_client" -> "OAuth クライアント設定が無効です"
-                    null -> "HTTP ${resp.code}"
-                    else -> "${err.error}: ${err.error_description ?: ""}"
+        val maxAttempts = 2
+        var lastError: IOException? = null
+
+        for (attempt in 1..maxAttempts) {
+            val req = Request.Builder()
+                .url("https://oauth2.googleapis.com/token")
+                .post(body)
+                .build()
+            try {
+                httpClient.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val err = runCatching { json.decodeFromString<OAuthErrorResponse>(text) }.getOrNull()
+                        val detail = when (err?.error?.lowercase()) {
+                            "invalid_grant" -> "認証トークンの有効期限が切れているか、取り消されています。再サインインしてください"
+                            "access_denied" -> "アクセスが拒否されました"
+                            "invalid_client", "unauthorized_client" -> "OAuth クライアント設定が無効です"
+                            null -> "HTTP ${resp.code}"
+                            else -> "${err.error}: ${err.error_description ?: ""}"
+                        }
+                        error("トークン取得に失敗しました ($detail)")
+                    }
+                    val parsed = json.decodeFromString<TokenResponse>(text)
+                    return GoogleAuthTokens(
+                        accessToken = parsed.access_token,
+                        refreshToken = parsed.refresh_token,
+                        expiresAtMillis = System.currentTimeMillis() + parsed.expires_in * 1000L,
+                        tokenType = parsed.token_type ?: "Bearer",
+                        scope = parsed.scope
+                    )
                 }
-                error("トークン取得に失敗しました ($detail)")
+            } catch (e: IOException) {
+                val isTransient = e is EOFException ||
+                    e is SocketTimeoutException ||
+                    e is SocketException ||
+                    e is ProtocolException
+                if (isTransient && attempt < maxAttempts) {
+                    lastError = e
+                    httpClient.connectionPool.evictAll()
+                    Thread.sleep(350L)
+                    continue
+                }
+                throw e
             }
-            val parsed = json.decodeFromString<TokenResponse>(text)
-            return GoogleAuthTokens(
-                accessToken = parsed.access_token,
-                refreshToken = parsed.refresh_token,
-                expiresAtMillis = System.currentTimeMillis() + parsed.expires_in * 1000L,
-                tokenType = parsed.token_type ?: "Bearer",
-                scope = parsed.scope
-            )
         }
+        throw lastError ?: IllegalStateException("トークン取得に失敗しました。")
     }
 
     private fun fetchUserInfo(accessToken: String): UserInfoResponse? {

@@ -19,23 +19,27 @@ import io.github.burugou05.folio.data.GoogleDriveClient
 import io.github.burugou05.folio.data.GoogleDriveTransport
 import io.github.burugou05.folio.data.LibraryStorage
 import io.github.burugou05.folio.data.LibrarySyncEngine
+import io.github.burugou05.folio.data.PixivAuthService
 import io.github.burugou05.folio.data.SemanticSearchEngine
 import io.github.burugou05.folio.data.SyncErrorFormatter
 import io.github.burugou05.folio.data.VisualAnalyzer
 import io.github.burugou05.folio.data.XDownloadResult
 import io.github.burugou05.folio.data.XMediaDownloader
 import io.github.burugou05.folio.model.Artwork
+import io.github.burugou05.folio.model.ArtworkMediaKind
 import io.github.burugou05.folio.model.ArtworkPage
 import io.github.burugou05.folio.model.ArtworkSearchResult
 import io.github.burugou05.folio.model.FolioDateUtils
 import io.github.burugou05.folio.model.GoogleSyncConfig
 import io.github.burugou05.folio.model.LocalVisualAnalysis
+import io.github.burugou05.folio.model.MediaKindFilter
 import io.github.burugou05.folio.model.SearchMode
 import io.github.burugou05.folio.model.SidebarFilter
 import io.github.burugou05.folio.model.SortOrder
 import io.github.burugou05.folio.model.SourceLink
 import io.github.burugou05.folio.model.SyncState
 import io.github.burugou05.folio.model.SyncStatus
+import io.github.burugou05.folio.model.ViewerLayoutMode
 import io.github.burugou05.folio.model.WorkKind
 import io.github.burugou05.folio.model.newFolioUuid
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +63,7 @@ sealed interface UpdateDialogState {
 
 data class NavigationSnapshot(
     val selectedFilter: SidebarFilter,
+    val selectedMediaKindFilter: MediaKindFilter,
     val selectedArtworkId: String?,
     val similarityAnchorId: String?,
     val searchText: String,
@@ -72,6 +77,9 @@ data class PendingImportPayload(
     val files: List<File> = emptyList(),
     val suggestedTitle: String = "",
     val suggestedArtist: String = "",
+    val suggestedWorkKind: WorkKind? = null,
+    val suggestedMediaKind: ArtworkMediaKind? = null,
+    val suggestedTags: List<String> = emptyList(),
     val suggestedSourceUrl: String = "",
     val suggestedSourceLabel: String = "",
     val suggestedNote: String = "",
@@ -82,8 +90,11 @@ data class PendingImportPayload(
 
 class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val prefs = application.getSharedPreferences("folio_prefs", Context.MODE_PRIVATE)
+
     val storage = LibraryStorage(application)
     val authService = GoogleAuthService(storage)
+    val pixivAuthService = PixivAuthService(storage)
     private val searchEngine = SemanticSearchEngine()
     private val xDownloader = XMediaDownloader()
     private val appUpdater = AppUpdater()
@@ -105,11 +116,19 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     var signedInName by mutableStateOf(authService.tokens?.userName)
         private set
 
+    var isPixivSignedIn by mutableStateOf(pixivAuthService.isSignedIn)
+        private set
+    var pixivAccountLabel by mutableStateOf(pixivAuthService.displayAccountLabel)
+        private set
+
     var selectedFilter by mutableStateOf<SidebarFilter>(SidebarFilter.All)
+    var selectedMediaKindFilter by mutableStateOf(MediaKindFilter.ALL)
     var searchText by mutableStateOf("")
     var searchMode by mutableStateOf(SearchMode.TEXT)
     var sortOrder by mutableStateOf(SortOrder.NEWEST)
     var gridColumns by mutableIntStateOf(2)
+    var viewerLayoutMode by mutableStateOf(loadViewerLayoutMode())
+        private set
     var selectedArtworkId by mutableStateOf<String?>(null)
     var similarityAnchorId by mutableStateOf<String?>(null)
 
@@ -117,7 +136,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     var prefilledXInput by mutableStateOf("")
     var isXLinkSheetVisible by mutableStateOf(false)
     var isSyncSheetVisible by mutableStateOf(false)
+    var isHelpSheetVisible by mutableStateOf(false)
     var isIndexingInBackground by mutableStateOf(false)
+        private set
+    var indexingCompleted by mutableIntStateOf(0)
+        private set
+    var indexingTotal by mutableIntStateOf(0)
         private set
     var updateDialogState by mutableStateOf<UpdateDialogState?>(null)
         private set
@@ -160,6 +184,21 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         syncConfig = authService.config
     }
 
+    private fun refreshPixivSnapshot() {
+        isPixivSignedIn = pixivAuthService.isSignedIn
+        pixivAccountLabel = pixivAuthService.displayAccountLabel
+    }
+
+    private fun loadViewerLayoutMode(): ViewerLayoutMode {
+        val raw = prefs.getString("viewer_layout_mode", null) ?: return ViewerLayoutMode.SINGLE_PAGE
+        return ViewerLayoutMode.entries.firstOrNull { it.name == raw } ?: ViewerLayoutMode.SINGLE_PAGE
+    }
+
+    fun updateViewerLayoutMode(mode: ViewerLayoutMode) {
+        viewerLayoutMode = mode
+        prefs.edit().putString("viewer_layout_mode", mode.name).apply()
+    }
+
     private fun save(triggerAutoSync: Boolean = true) {
         storage.saveArtworks(artworks)
         if (triggerAutoSync) {
@@ -174,7 +213,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     val derivativeCount: Int get() = artworks.count { it.workKind == WorkKind.DERIVATIVE }
     val multiPageCount: Int get() = artworks.count { it.pageCount > 1 }
 
-    val allTags: List<Pair<String, Int>> get() = countedStrings(artworks.map { it.tags })
+    val allTags: List<Pair<String, Int>> get() = countedStrings(artworks.map { it.userVisibleTags })
     val allCharacters: List<Pair<String, Int>> get() = countedStrings(artworks.map { it.characters })
 
     val allArtists: List<Pair<String, Int>>
@@ -214,14 +253,16 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             val anchor = similarityAnchorArtwork
             if (anchor != null) {
                 val similar = searchEngine.findVisuallySimilar(anchor, artworks, analysisCache)
+                    .filter { matchesMediaKind(it.artwork) }
                 val trimmed = searchText.trim()
                 if (trimmed.isEmpty()) return similar
-                val matchedIds = searchEngine.search(trimmed, similar.map { it.artwork }, analysisCache, searchMode)
+                val matchedIds = searchEngine.unifiedSearch(trimmed, similar.map { it.artwork }, analysisCache)
                     .map { it.artwork.id }.toSet()
                 return similar.filter { it.artwork.id in matchedIds }
             }
 
             val base = artworks.filter { artwork ->
+                if (!matchesMediaKind(artwork)) return@filter false
                 when (val f = selectedFilter) {
                     SidebarFilter.All -> true
                     SidebarFilter.Favorites -> artwork.isFavorite
@@ -237,7 +278,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
             val trimmed = searchText.trim()
             if (trimmed.isNotEmpty()) {
-                return searchEngine.search(trimmed, base, analysisCache, searchMode)
+                return searchEngine.unifiedSearch(trimmed, base, analysisCache)
             }
 
             val sorted = when (sortOrder) {
@@ -248,6 +289,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             }
             return sorted.map { ArtworkSearchResult(artwork = it) }
         }
+
+    private fun matchesMediaKind(artwork: Artwork): Boolean = when (selectedMediaKindFilter) {
+        MediaKindFilter.ALL -> true
+        MediaKindFilter.ILLUSTRATION -> artwork.mediaKind == ArtworkMediaKind.ILLUSTRATION
+        MediaKindFilter.MANGA -> artwork.mediaKind == ArtworkMediaKind.MANGA
+    }
 
     val isSyncing: Boolean
         get() = syncStatus is SyncStatus.Authenticating || syncStatus is SyncStatus.Syncing
@@ -282,6 +329,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun currentSnapshot() = NavigationSnapshot(
         selectedFilter = selectedFilter,
+        selectedMediaKindFilter = selectedMediaKindFilter,
         selectedArtworkId = selectedArtworkId,
         similarityAnchorId = similarityAnchorId,
         searchText = searchText,
@@ -292,6 +340,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun isSameListContext(a: NavigationSnapshot, b: NavigationSnapshot): Boolean =
         a.selectedFilter == b.selectedFilter &&
+            a.selectedMediaKindFilter == b.selectedMediaKindFilter &&
             a.similarityAnchorId == b.similarityAnchorId &&
             a.searchText == b.searchText &&
             a.searchMode == b.searchMode
@@ -340,6 +389,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 pendingScrollRestore = prev.scrollIndex to prev.scrollOffset
             }
             selectedFilter = prev.selectedFilter
+            selectedMediaKindFilter = prev.selectedMediaKindFilter
             selectedArtworkId = prev.selectedArtworkId
             similarityAnchorId = prev.similarityAnchorId
             searchText = prev.searchText
@@ -368,6 +418,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         title: String,
         artist: String,
         workKind: WorkKind,
+        mediaKind: ArtworkMediaKind = ArtworkMediaKind.ILLUSTRATION,
         sourceSeries: String,
         characters: List<String>,
         tags: List<String>,
@@ -385,6 +436,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         add(SourceLink(urlString = trimmedUrl, label = sourceLabel.trim().ifEmpty { null }))
                     }
                 }
+                val cleanTags = normalizeList(tags).filterNot { it in ArtworkMediaKind.reservedTagNames }
                 if (importAsSingle || payload.totalCount <= 1) {
                     val artworkId = newFolioUuid()
                     val pages = importPages(context, payload, artworkId)
@@ -397,14 +449,14 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         workKind = workKind,
                         sourceSeries = if (workKind == WorkKind.DERIVATIVE) sourceSeries.trim() else "",
                         characters = normalizeList(characters),
-                        tags = normalizeList(tags),
+                        tags = cleanTags,
                         sourceLinks = links,
                         pages = pages,
                         note = note.trim(),
                         isFavorite = false,
                         createdAt = now,
                         updatedAt = now
-                    )
+                    ).withMediaKind(mediaKind)
                     artworks = listOf(artwork) + artworks
                     save()
                     indexArtwork(artwork.id)
@@ -421,12 +473,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                             workKind = workKind,
                             sourceSeries = if (workKind == WorkKind.DERIVATIVE) sourceSeries.trim() else "",
                             characters = normalizeList(characters),
-                            tags = normalizeList(tags),
+                            tags = cleanTags,
                             sourceLinks = links,
                             pages = listOf(page),
                             createdAt = now,
                             updatedAt = now
-                        )
+                        ).withMediaKind(mediaKind)
                     }
                     for (file in payload.files) {
                         val id = newFolioUuid()
@@ -438,12 +490,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                             workKind = workKind,
                             sourceSeries = if (workKind == WorkKind.DERIVATIVE) sourceSeries.trim() else "",
                             characters = normalizeList(characters),
-                            tags = normalizeList(tags),
+                            tags = cleanTags,
                             sourceLinks = links,
                             pages = listOf(page),
                             createdAt = now,
                             updatedAt = now
-                        )
+                        ).withMediaKind(mediaKind)
                     }
                     artworks = items.reversed() + artworks
                     save()
@@ -492,9 +544,22 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         updateArtwork(item.copy(isFavorite = !item.isFavorite))
     }
 
+    fun setMediaKind(artworkId: String, mediaKind: ArtworkMediaKind) {
+        val item = artworks.firstOrNull { it.id == artworkId } ?: return
+        updateArtwork(item.withMediaKind(mediaKind))
+    }
+
     fun addTag(artworkId: String, tag: String) {
         val cleaned = tag.trim()
         if (cleaned.isEmpty()) return
+        if (cleaned == ArtworkMediaKind.MANGA.tagName) {
+            setMediaKind(artworkId, ArtworkMediaKind.MANGA)
+            return
+        }
+        if (cleaned == ArtworkMediaKind.ILLUSTRATION.tagName) {
+            setMediaKind(artworkId, ArtworkMediaKind.ILLUSTRATION)
+            return
+        }
         val item = artworks.firstOrNull { it.id == artworkId } ?: return
         if (cleaned !in item.tags) updateArtwork(item.copy(tags = item.tags + cleaned))
     }
@@ -590,6 +655,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (artworks.none { it.id == artworkId }) return
         artworks = artworks.filterNot { it.id == artworkId }
         storage.removeArtworkDirectory(artworkId)
+        storage.removeAnalysis(artworkId)
+        if (analysisCache.containsKey(artworkId) || analysisCache.containsKey(artworkId.uppercase())) {
+            analysisCache = analysisCache.filterKeys { !it.equals(artworkId, ignoreCase = true) }
+        }
         if (syncState.recordFor(artworkId) != null) {
             val nextPending = syncState.pendingDeletions.toMutableMap().apply {
                 put(artworkId.uppercase(), FolioDateUtils.nowIso())
@@ -605,17 +674,45 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         save()
     }
 
-    // MARK: - X Media Download & Share Intent
+    // MARK: - X / pixiv Media Download & Share Intent
+
+    suspend fun savePixivSessionFromCookies(rawCookieHeader: String?): Boolean {
+        val ok = pixivAuthService.saveFromRawCookieHeader(rawCookieHeader)
+        refreshPixivSnapshot()
+        return ok
+    }
+
+    suspend fun saveManualPixivSession(rawInput: String): Boolean {
+        val ok = pixivAuthService.saveManualSessionId(rawInput)
+        refreshPixivSnapshot()
+        return ok
+    }
+
+    fun signOutFromPixiv() {
+        pixivAuthService.signOut()
+        refreshPixivSnapshot()
+    }
 
     suspend fun downloadFromX(input: String): Result<XDownloadResult> {
-        return runCatching { xDownloader.download(getApplication(), input) }
+        return runCatching {
+            xDownloader.download(
+                context = getApplication(),
+                input = input,
+                pixivCookieHeader = pixivAuthService.cookieHeaderValue
+            )
+        }
     }
 
     fun quickImportFromX(result: XDownloadResult) {
+        val defaultMediaKind = result.suggestedMediaKind
+            ?: if (result.imageFiles.size > 1) ArtworkMediaKind.MANGA else ArtworkMediaKind.ILLUSTRATION
         val payload = PendingImportPayload(
             files = result.imageFiles,
             suggestedTitle = result.suggestedTitle,
             suggestedArtist = result.suggestedArtist,
+            suggestedWorkKind = result.suggestedWorkKind,
+            suggestedMediaKind = defaultMediaKind,
+            suggestedTags = result.suggestedTags,
             suggestedSourceUrl = result.sourceLink?.urlString.orEmpty(),
             suggestedSourceLabel = result.sourceLink?.label.orEmpty(),
             suggestedNote = result.note,
@@ -625,10 +722,11 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             payload = payload,
             title = result.suggestedTitle,
             artist = result.suggestedArtist,
-            workKind = WorkKind.ORIGINAL,
+            workKind = result.suggestedWorkKind ?: WorkKind.ORIGINAL,
+            mediaKind = defaultMediaKind,
             sourceSeries = "",
             characters = emptyList(),
-            tags = emptyList(),
+            tags = result.suggestedTags,
             sourceUrl = result.sourceLink?.urlString.orEmpty(),
             sourceLabel = result.sourceLink?.label.orEmpty(),
             note = result.note,
@@ -642,6 +740,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             files = result.imageFiles,
             suggestedTitle = result.suggestedTitle,
             suggestedArtist = result.suggestedArtist,
+            suggestedWorkKind = result.suggestedWorkKind,
+            suggestedMediaKind = result.suggestedMediaKind
+                ?: if (result.imageFiles.size > 1) ArtworkMediaKind.MANGA else ArtworkMediaKind.ILLUSTRATION,
+            suggestedTags = result.suggestedTags,
             suggestedSourceUrl = result.sourceLink?.urlString.orEmpty(),
             suggestedSourceLabel = result.sourceLink?.label.orEmpty(),
             suggestedNote = result.note,
@@ -897,7 +999,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun scheduleMissingAnalysis() {
-        val missing = artworks.filter { analysisCache[it.id] == null && it.coverPage != null }.map { it.id }
+        val missing = artworks.filter {
+            analysisCache[it.id.uppercase()] == null && analysisCache[it.id] == null && it.coverPage != null
+        }.map { it.id }
         if (missing.isNotEmpty()) runBatchAnalysis(missing)
     }
 
@@ -905,9 +1009,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val cover = artworks.firstOrNull { it.id == artworkId }?.coverPage ?: return@launch
             val analysis = VisualAnalyzer.analyzeImage(storage.fileFor(cover)) ?: return@launch
-            val updated = analysisCache.toMutableMap().apply { put(artworkId, analysis) }
+            val key = artworkId.uppercase()
+            val updated = analysisCache.toMutableMap().apply { put(key, analysis) }
             analysisCache = updated
-            storage.saveAnalysisCache(updated)
+            storage.upsertAnalysis(key, analysis)
         }
     }
 
@@ -915,21 +1020,27 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         indexingJob?.cancel()
         indexingJob = viewModelScope.launch {
             isIndexingInBackground = true
+            indexingCompleted = 0
+            indexingTotal = ids.size
             try {
                 val updated = analysisCache.toMutableMap()
-                var changed = false
-                for (id in ids) {
-                    val cover = artworks.firstOrNull { it.id == id }?.coverPage ?: continue
-                    val analysis = VisualAnalyzer.analyzeImage(storage.fileFor(cover)) ?: continue
-                    updated[id] = analysis
-                    changed = true
-                }
-                if (changed) {
-                    analysisCache = updated
-                    storage.saveAnalysisCache(updated)
+                for ((idx, id) in ids.withIndex()) {
+                    val cover = artworks.firstOrNull { it.id == id }?.coverPage
+                    if (cover != null) {
+                        val analysis = VisualAnalyzer.analyzeImage(storage.fileFor(cover))
+                        if (analysis != null) {
+                            val key = id.uppercase()
+                            updated[key] = analysis
+                            storage.upsertAnalysis(key, analysis)
+                            analysisCache = updated.toMap()
+                        }
+                    }
+                    indexingCompleted = idx + 1
                 }
             } finally {
                 isIndexingInBackground = false
+                indexingCompleted = 0
+                indexingTotal = 0
             }
         }
     }

@@ -10,9 +10,9 @@ class SemanticSearchEngine {
     private data class ConceptEntry(val ja: List<String>, val en: List<String>)
 
     private val conceptBridge = listOf(
-        ConceptEntry(listOf("夜", "夜空", "夜景", "深夜", "星空", "月夜"), listOf("night", "nightsky", "starry", "moon", "dark", "sky", "outdoor")),
-        ConceptEntry(listOf("空", "青空", "雲", "夕焼け", "夕暮れ"), listOf("sky", "cloud", "clouds", "sunset", "sunrise", "outdoor", "blue")),
-        ConceptEntry(listOf("海", "水", "水中", "水面", "浜辺", "夏"), listOf("sea", "ocean", "water", "beach", "wave", "coast", "blue", "水色")),
+        ConceptEntry(listOf("夜", "夜空", "夜景", "深夜", "星空", "月夜"), listOf("night", "nightsky", "starry", "moon", "dark", "sky", "outdoor", "夜", "暗い")),
+        ConceptEntry(listOf("空", "青空", "雲", "夕焼け", "夕暮れ"), listOf("sky", "cloud", "clouds", "sunset", "sunrise", "outdoor", "blue", "青", "水色")),
+        ConceptEntry(listOf("海", "水", "水中", "水面", "浜辺", "夏"), listOf("sea", "ocean", "water", "beach", "wave", "coast", "blue", "水色", "青")),
         ConceptEntry(listOf("森", "木", "自然", "森林", "植物", "花", "桜"), listOf("forest", "tree", "trees", "plant", "flower", "blossom", "leaf", "nature", "green", "緑")),
         ConceptEntry(listOf("街", "都市", "建物", "背景", "室内", "部屋"), listOf("city", "building", "architecture", "street", "room", "interior", "urban")),
         ConceptEntry(listOf("人物", "女の子", "男の子", "キャラクター", "顔", "ポートレート", "立ち絵"), listOf("person", "portrait", "face", "human", "girl", "boy", "character", "people")),
@@ -21,14 +21,15 @@ class SemanticSearchEngine {
         ConceptEntry(listOf("モノクロ", "白黒", "線画", "ラフ", "スケッチ"), listOf("monochrome", "sketch", "drawing", "illustration", "art", "black", "white", "モノクロ")),
         ConceptEntry(listOf("イラスト", "絵", "アート", "絵画"), listOf("illustration", "art", "painting", "drawing", "anime", "cartoon")),
         ConceptEntry(listOf("赤", "紅", "炎", "朱"), listOf("red", "crimson", "fire", "flame", "赤", "暖色")),
-        ConceptEntry(listOf("青", "蒼", "藍", "紺"), listOf("blue", "azure", "indigo", "cyan", "青", "水色", "寒色")),
+        ConceptEntry(listOf("青", "蒼", "藍", "紺", "青い"), listOf("blue", "azure", "indigo", "cyan", "青", "水色", "寒色")),
         ConceptEntry(listOf("緑", "翠", "みどり"), listOf("green", "emerald", "forest", "緑")),
         ConceptEntry(listOf("黄", "金", "光"), listOf("yellow", "gold", "bright", "light", "黄", "明るい")),
         ConceptEntry(listOf("紫", "バイオレット"), listOf("purple", "violet", "lavender", "紫")),
-        ConceptEntry(listOf("ピンク", "桃", "桜色"), listOf("pink", "rose", "sakura", "桃")),
-        ConceptEntry(listOf("暗い", "ダーク", "闇", "影"), listOf("dark", "shadow", "night", "暗い", "夜")),
-        ConceptEntry(listOf("明るい", "爽やか", "透明感"), listOf("bright", "light", "clear", "vivid", "明るい", "鮮やか")),
-        ConceptEntry(listOf("ファンタジー", "魔法", "剣"), listOf("fantasy", "magic", "sword", "costume", "castle", "dragon")),
+        ConceptEntry(listOf("ピンク", "桃", "桜色", "淡いピンク"), listOf("pink", "rose", "sakura", "桃", "淡い")),
+        ConceptEntry(listOf("暗い", "ダーク", "闇", "影", "暗い雰囲気"), listOf("dark", "shadow", "night", "暗い", "夜")),
+        ConceptEntry(listOf("明るい", "爽やか", "透明感"), listOf("bright", "light", "clear", "vivid", "明るい", "鮮やか", "水色", "淡い")),
+        ConceptEntry(listOf("淡い", "パステル", "優しい", "柔らか"), listOf("pastel", "soft", "pale", "淡い")),
+        ConceptEntry(listOf("ファンタジー", "魔法", "剣", "ファンタジー風"), listOf("fantasy", "magic", "sword", "costume", "castle", "dragon")),
         ConceptEntry(listOf("sf", "メカ", "ロボット", "サイバー", "未来"), listOf("robot", "machine", "cyber", "futuristic", "technology", "vehicle"))
     )
 
@@ -48,22 +49,84 @@ class SemanticSearchEngine {
         }
     }
 
+    /**
+     * Unified search combining strict metadata matching (prioritized) and on-device AI/color/tone matching.
+     */
+    fun unifiedSearch(
+        query: String,
+        artworks: List<Artwork>,
+        analysisCache: Map<String, LocalVisualAnalysis>
+    ): List<ArtworkSearchResult> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            return artworks.map { ArtworkSearchResult(artwork = it) }
+        }
+
+        val textResults = textSearch(trimmed, artworks)
+        val aiResults = aiSearch(trimmed, artworks, analysisCache)
+
+        val textById = textResults.associateBy { it.artwork.id }
+        val aiById = aiResults.associateBy { it.artwork.id }
+
+        val seen = HashSet<String>()
+        val merged = ArrayList<ArtworkSearchResult>(textResults.size + aiResults.size)
+
+        for (textHit in textResults) {
+            seen.add(textHit.artwork.id)
+            val aiHit = aiById[textHit.artwork.id]
+            val bonusReasons = aiHit?.matchReasons.orEmpty()
+                .filter { it != "メタデータ一致" && it != "意味の近いメタデータ" }
+            val combinedReasons = LinkedHashSet(textHit.matchReasons)
+            combinedReasons.addAll(bonusReasons)
+            val combinedScore = 10.0 + textHit.score * 2.0 + (aiHit?.score ?: 0.0) * 0.5
+            merged.add(
+                ArtworkSearchResult(
+                    artwork = textHit.artwork,
+                    score = combinedScore,
+                    matchReasons = combinedReasons.toList()
+                )
+            )
+        }
+
+        for (aiHit in aiResults) {
+            if (aiHit.artwork.id !in seen && aiHit.artwork.id !in textById) {
+                merged.add(aiHit)
+            }
+        }
+
+        return merged.sortedByDescending { it.score }
+    }
+
     fun findVisuallySimilar(
         target: Artwork,
         artworks: List<Artwork>,
         analysisCache: Map<String, LocalVisualAnalysis>,
         limit: Int = 24
     ): List<ArtworkSearchResult> {
-        val targetAnalysis = analysisCache[target.id] ?: return emptyList()
+        val targetAnalysis = analysisCache[target.id.uppercase()] ?: analysisCache[target.id] ?: return emptyList()
         val targetVec = targetAnalysis.featureVector
-        if (targetVec.isEmpty()) return emptyList()
 
         return artworks
             .asSequence()
             .filter { it.id != target.id }
             .mapNotNull { candidate ->
-                val cAnalysis = analysisCache[candidate.id] ?: return@mapNotNull null
-                val similarity = VisualAnalyzer.cosineSimilarity(targetVec, cAnalysis.featureVector)
+                val cAnalysis = analysisCache[candidate.id.uppercase()] ?: analysisCache[candidate.id]
+                    ?: return@mapNotNull null
+
+                val similarity = if (targetVec.isNotEmpty() && cAnalysis.featureVector.size == targetVec.size) {
+                    VisualAnalyzer.cosineSimilarity(targetVec, cAnalysis.featureVector)
+                } else {
+                    val targetColors = targetAnalysis.colorTags.toSet()
+                    val candColors = cAnalysis.colorTags.toSet()
+                    val unionCount = targetColors.union(candColors).size
+                    val jaccard = if (unionCount > 0) {
+                        targetColors.intersect(candColors).size.toDouble() / unionCount.toDouble()
+                    } else 0.0
+                    val brightSim = 1.0 - kotlin.math.abs(targetAnalysis.averageBrightness - cAnalysis.averageBrightness)
+                    val satSim = 1.0 - kotlin.math.abs(targetAnalysis.averageSaturation - cAnalysis.averageSaturation)
+                    0.55 * jaccard + 0.25 * brightSim + 0.20 * satSim
+                }
+
                 val reasons = mutableListOf<String>()
                 val sharedColors = targetAnalysis.colorTags.toSet().intersect(cAnalysis.colorTags.toSet())
                 if (sharedColors.isNotEmpty()) {
@@ -135,6 +198,7 @@ class SemanticSearchEngine {
         analysisCache: Map<String, LocalVisualAnalysis>
     ): List<ArtworkSearchResult> {
         val expanded = expandTokens(query)
+        val qLower = query.lowercase()
         val results = mutableListOf<ArtworkSearchResult>()
 
         for (artwork in artworks) {
@@ -150,7 +214,7 @@ class SemanticSearchEngine {
                 artwork.note
             ).filter { it.isNotEmpty() }.joinToString(" ").lowercase()
 
-            val analysis = analysisCache[artwork.id]
+            val analysis = analysisCache[artwork.id.uppercase()] ?: analysisCache[artwork.id]
             val labels = analysis?.labels.orEmpty()
             val colorTags = analysis?.colorTags.orEmpty()
 
@@ -164,17 +228,32 @@ class SemanticSearchEngine {
                     directHits += 1
                 }
                 for (label in labels) {
-                    if (label.contains(term) || term.contains(label)) {
+                    if (label == term || (term.length >= 2 && (label.contains(term) || term.contains(label)))) {
                         score += 1.4 * weight
                         if (visualHits.size < 2 && label !in visualHits) visualHits += label
                     }
                 }
                 for (color in colorTags) {
                     val lowerColor = color.lowercase()
-                    if (lowerColor == term || lowerColor.contains(term)) {
+                    if (lowerColor == term || (term.length >= 2 && lowerColor.contains(term))) {
                         score += 1.5 * weight
                         if (color !in colorHits) colorHits += color
                     }
+                }
+            }
+
+            // Tone & atmosphere heuristics from measured brightness/saturation
+            if (analysis != null) {
+                if (("暗" in qLower || "ダーク" in qLower || "夜" in qLower) && analysis.averageBrightness < 0.42) {
+                    score += 0.9 * (1.0 - analysis.averageBrightness)
+                }
+                if (("明" in qLower || "透明感" in qLower) && analysis.averageBrightness > 0.62) {
+                    score += 0.9 * analysis.averageBrightness
+                }
+                if (("淡い" in qLower || "パステル" in qLower) &&
+                    analysis.averageSaturation < 0.35 && analysis.averageBrightness > 0.55
+                ) {
+                    score += 0.95
                 }
             }
 
@@ -203,13 +282,13 @@ class SemanticSearchEngine {
             weights[token] = maxOf(weights[token] ?: 0.0, 1.0)
         }
 
+        // Avoid substring matching on short (1-2 char) terms so proper nouns like "海野" don't trigger "海".
         for (entry in conceptBridge) {
-            val matched = entry.ja.any { t ->
-                lowerQuery.contains(t) || tokens.any { tok -> tok.contains(t) || t.contains(tok) }
-            } || entry.en.any { t ->
-                lowerQuery.contains(t) || tokens.contains(t)
+            val matchesEntry: (String) -> Boolean = { raw ->
+                val key = raw.lowercase()
+                key in tokens || lowerQuery == key || (key.length >= 3 && key in lowerQuery)
             }
-            if (matched) {
+            if (entry.ja.any(matchesEntry) || entry.en.any(matchesEntry)) {
                 for (term in entry.ja + entry.en) {
                     val key = term.lowercase()
                     weights[key] = maxOf(weights[key] ?: 0.0, 0.72)

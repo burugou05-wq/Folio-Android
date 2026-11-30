@@ -46,6 +46,32 @@ enum class WorkKind {
         }
 }
 
+enum class ArtworkMediaKind(val displayName: String) {
+    ILLUSTRATION("イラスト"),
+    MANGA("漫画");
+
+    val tagName: String get() = displayName
+
+    companion object {
+        val reservedTagNames: Set<String> = setOf("イラスト", "漫画")
+    }
+}
+
+enum class MediaKindFilter(val title: String) {
+    ALL("すべて"),
+    ILLUSTRATION("イラスト"),
+    MANGA("漫画")
+}
+
+@Serializable
+data class PixivSession(
+    val phpSessionId: String,
+    val cookieHeader: String,
+    val userId: String? = null,
+    val userName: String? = null,
+    val savedAt: String = FolioDateUtils.nowIso()
+)
+
 @Serializable
 data class SourceLink(
     val id: String = newFolioUuid(),
@@ -124,6 +150,19 @@ data class Artwork(
     val displayArtist: String get() = artist.trim().ifEmpty { "作者未設定" }
     val createdAtMillis: Long get() = FolioDateUtils.parseEpochMillis(createdAt)
     val updatedAtMillis: Long get() = FolioDateUtils.parseEpochMillis(updatedAt)
+
+    /** Derives media kind from reserved compatibility tags (`"漫画"` -> MANGA, otherwise ILLUSTRATION). */
+    val mediaKind: ArtworkMediaKind
+        get() = if ("漫画" in tags) ArtworkMediaKind.MANGA else ArtworkMediaKind.ILLUSTRATION
+
+    /** Tags excluding reserved media-kind compatibility tags for clean UI display. */
+    val userVisibleTags: List<String>
+        get() = tags.filterNot { it in ArtworkMediaKind.reservedTagNames }
+
+    fun withMediaKind(kind: ArtworkMediaKind): Artwork {
+        val filtered = tags.filterNot { it in ArtworkMediaKind.reservedTagNames }
+        return copy(tags = filtered + kind.tagName)
+    }
 
     fun toPortableArtwork(): PortableArtwork = PortableArtwork(
         schemaVersion = PortableArtwork.CURRENT_SCHEMA_VERSION,

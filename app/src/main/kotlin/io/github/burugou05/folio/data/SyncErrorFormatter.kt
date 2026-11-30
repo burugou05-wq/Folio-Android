@@ -2,8 +2,11 @@ package io.github.burugou05.folio.data
 
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.serialization.SerializationException
+import java.io.EOFException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
+import java.net.ProtocolException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
@@ -16,6 +19,9 @@ object SyncErrorFormatter {
     fun format(err: Throwable): String {
         if (err is TimeoutCancellationException || hasCause<SocketTimeoutException>(err)) {
             return "Google サーバーとの通信がタイムアウトしました。通信環境を確認してからもう一度お試しください。"
+        }
+        if (hasCause<EOFException>(err) || hasCause<ProtocolException>(err) || hasCause<SocketException>(err)) {
+            return "Google サーバーとの通信が途中で切断されました。もう一度同期をお試しください。"
         }
         if (hasCause<UnknownHostException>(err) ||
             hasCause<ConnectException>(err) ||

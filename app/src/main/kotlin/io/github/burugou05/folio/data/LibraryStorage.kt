@@ -11,22 +11,35 @@ import io.github.burugou05.folio.model.FolioJson
 import io.github.burugou05.folio.model.GoogleAuthTokens
 import io.github.burugou05.folio.model.GoogleSyncConfig
 import io.github.burugou05.folio.model.LocalVisualAnalysis
+import io.github.burugou05.folio.model.PixivSession
 import io.github.burugou05.folio.model.SyncState
 import io.github.burugou05.folio.model.newFolioUuid
 import kotlinx.serialization.encodeToString
 import java.io.File
 import java.io.InputStream
 
-class LibraryStorage(val rootDir: File) {
+class LibraryStorage(
+    val rootDir: File,
+    private val appContext: Context? = null
+) {
 
-    constructor(context: Context) : this(File(context.filesDir, "Folio"))
+    constructor(context: Context) : this(File(context.filesDir, "Folio"), context.applicationContext)
 
     val metadataFile: File get() = File(rootDir, "library.json")
     val analysisCacheFile: File get() = File(rootDir, "local-analysis-cache.json")
+    val analysisDbFile: File get() = File(rootDir, "local-analysis-cache.sqlite")
     val syncStateFile: File get() = File(rootDir, "sync-state.json")
     val authTokensFile: File get() = File(rootDir, "auth-tokens.json")
+    val pixivSessionFile: File get() = File(rootDir, "pixiv-session.json")
     val syncConfigFile: File get() = File(rootDir, "sync-config.json")
     val artworksDir: File get() = File(rootDir, "Artworks")
+
+    private val sqliteCacheStore: VisualAnalysisCacheStore? by lazy {
+        appContext?.let { ctx ->
+            ensureDirectories()
+            VisualAnalysisCacheStore(ctx, analysisDbFile)
+        }
+    }
 
     fun ensureDirectories() {
         if (!rootDir.exists()) rootDir.mkdirs()
@@ -48,16 +61,77 @@ class LibraryStorage(val rootDir: File) {
     }
 
     fun loadAnalysisCache(): Map<String, LocalVisualAnalysis> {
+        val store = sqliteCacheStore
+        if (store != null) {
+            val sqliteEntries = runCatching { store.loadAll() }.getOrNull()
+            if (sqliteEntries != null) {
+                if (analysisCacheFile.exists()) {
+                    val legacy = loadLegacyJsonAnalysisCache()
+                    val missing = legacy.filterKeys { it.uppercase() !in sqliteEntries }
+                    if (missing.isNotEmpty()) {
+                        runCatching { store.upsertAll(missing) }
+                    }
+                    runCatching { analysisCacheFile.delete() }
+                    if (missing.isNotEmpty()) {
+                        return LinkedHashMap(sqliteEntries).apply {
+                            missing.forEach { (k, v) -> put(k.uppercase(), v) }
+                        }
+                    }
+                }
+                return sqliteEntries
+            }
+        }
+        return loadLegacyJsonAnalysisCache()
+    }
+
+    private fun loadLegacyJsonAnalysisCache(): Map<String, LocalVisualAnalysis> {
         if (!analysisCacheFile.exists()) return emptyMap()
         return runCatching {
             FolioJson.codec.decodeFromString<Map<String, LocalVisualAnalysis>>(analysisCacheFile.readText())
+                .mapKeys { it.key.uppercase() }
         }.getOrDefault(emptyMap())
     }
 
     fun saveAnalysisCache(cache: Map<String, LocalVisualAnalysis>) {
         ensureDirectories()
+        val store = sqliteCacheStore
+        if (store != null) {
+            val ok = runCatching {
+                store.upsertAll(cache)
+                store.pruneMissing(cache.keys)
+            }.isSuccess
+            if (ok) return
+        }
         val json = FolioJson.codec.encodeToString(cache)
         atomicWrite(analysisCacheFile, json.toByteArray(Charsets.UTF_8))
+    }
+
+    fun upsertAnalysis(artworkId: String, analysis: LocalVisualAnalysis) {
+        ensureDirectories()
+        val store = sqliteCacheStore
+        if (store != null) {
+            val ok = runCatching { store.upsert(artworkId, analysis) }.isSuccess
+            if (ok) return
+        }
+        val current = loadLegacyJsonAnalysisCache().toMutableMap()
+        current[artworkId.uppercase()] = analysis
+        val json = FolioJson.codec.encodeToString(current)
+        atomicWrite(analysisCacheFile, json.toByteArray(Charsets.UTF_8))
+    }
+
+    fun removeAnalysis(artworkId: String) {
+        val store = sqliteCacheStore
+        if (store != null) {
+            val ok = runCatching { store.remove(artworkId) }.isSuccess
+            if (ok) return
+        }
+        if (analysisCacheFile.exists()) {
+            val current = loadLegacyJsonAnalysisCache().toMutableMap()
+            if (current.remove(artworkId.uppercase()) != null) {
+                val json = FolioJson.codec.encodeToString(current)
+                atomicWrite(analysisCacheFile, json.toByteArray(Charsets.UTF_8))
+            }
+        }
     }
 
     fun loadSyncState(): SyncState {
@@ -89,6 +163,25 @@ class LibraryStorage(val rootDir: File) {
     fun clearAuthTokens() {
         if (authTokensFile.exists()) {
             authTokensFile.delete()
+        }
+    }
+
+    fun loadPixivSession(): PixivSession? {
+        if (!pixivSessionFile.exists()) return null
+        return runCatching {
+            FolioJson.codec.decodeFromString<PixivSession>(pixivSessionFile.readText())
+        }.getOrNull()
+    }
+
+    fun savePixivSession(session: PixivSession) {
+        ensureDirectories()
+        val json = FolioJson.codec.encodeToString(session)
+        atomicWrite(pixivSessionFile, json.toByteArray(Charsets.UTF_8))
+    }
+
+    fun clearPixivSession() {
+        if (pixivSessionFile.exists()) {
+            pixivSessionFile.delete()
         }
     }
 
